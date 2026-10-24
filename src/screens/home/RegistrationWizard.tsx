@@ -22,6 +22,7 @@ import {
     type MemberRegistrationData,
 } from "../../types/memberRegistration";
 import { isIndividualMemberType } from "../../utils/memberType";
+import { serverErrorMessage } from "../../utils/serverError";
 import {
     bindRegistrationAlertListener,
     showRegistrationErrorAlert,
@@ -86,13 +87,16 @@ export default function RegistrationWizard() {
                 method: "POST",
                 data: formData,
                 isFormData: true,
+                suppressNetworkAlert: true,
             });
 
             if (status === 200 || status === 201) {
                 setAlertState({
                     visible: true,
                     title: "Success",
-                    message: "Member registered successfully.",
+                    message: (response as any)?.warning
+                        ? `Member registered successfully.\n\n${(response as any).warning}`
+                        : "Member registered successfully.",
                     type: "success",
                     onConfirm: () => {
                         setData(EMPTY_MEMBER_REGISTRATION);
@@ -101,15 +105,14 @@ export default function RegistrationWizard() {
                     },
                 });
             } else {
-                const message =
-                    (response as any)?.message ||
-                    (response as any)?.error ||
-                    JSON.stringify(response) ||
-                    "Registration failed.";
-                showRegistrationErrorAlert("Registration Failed", message);
+                // Show exactly why the server refused it (duplicate ID number, PIN rules, missing fields, …).
+                showRegistrationErrorAlert(
+                    "Registration Failed",
+                    serverErrorMessage(status, response, "The member could not be registered.")
+                );
             }
         } catch (error: any) {
-            showRegistrationErrorAlert("Error", error?.message || "Failed to register member.");
+            showRegistrationErrorAlert("Registration Failed", error?.message || "Failed to register member.");
         } finally {
             setSubmitting(false);
         }
