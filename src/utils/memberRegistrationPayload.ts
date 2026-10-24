@@ -200,6 +200,7 @@ export function buildMemberRegistrationFormData(data: MemberRegistrationData): F
     appendField(formData, "route_id", toPositiveIntString(farm.route_id) || "");
     appendField(formData, "member_no", farm.member_no);
     appendField(formData, "primary_phone", personal.primary_phone);
+    appendField(formData, "pin", data.login_pin);
     appendField(formData, "number_of_cows", farm.number_of_cows);
 
     appendField(formData, "secondary_phone", personal.secondary_phone, { skipEmpty: true });

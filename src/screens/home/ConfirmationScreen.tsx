@@ -1,5 +1,6 @@
 import React from "react";
 import {
+    Alert,
     View,
     Text,
     Image,
@@ -20,6 +21,7 @@ interface Props {
     onEditBanking?: () => void;
     onEditNextOfKin?: () => void;
     onEditPhotos?: () => void;
+    onEditPin?: () => void;
     onFinish?: () => void;
 }
 
@@ -31,6 +33,7 @@ export default function ConfirmationScreen({
     onEditBanking,
     onEditNextOfKin,
     onEditPhotos,
+    onEditPin,
     onFinish,
 }: Props) {
     const navigation = useNavigation();
@@ -38,6 +41,11 @@ export default function ConfirmationScreen({
     const isIndividual = isIndividualMemberType(member_type.member_type_name);
 
     const handleFinish = () => {
+        if (!/^\d{4}$/.test(data.login_pin || "")) {
+            Alert.alert("PIN required", "The member must choose a 4-digit app PIN before submitting.");
+            onEditPin?.();
+            return;
+        }
         if (onFinish) {
             onFinish();
             return;
@@ -186,6 +194,16 @@ export default function ConfirmationScreen({
                         </View>
                     ))}
                 </View>
+            </View>
+
+            <View style={globalStyles.card}>
+                <View style={globalStyles.cardHeader}>
+                    <Text style={globalStyles.cardTitle}>App PIN</Text>
+                    <TouchableOpacity onPress={onEditPin} style={globalStyles.smallEditBtn}>
+                        <Text style={globalStyles.smallEditText}>Edit</Text>
+                    </TouchableOpacity>
+                </View>
+                {renderRow("PIN", data.login_pin ? "•••• (set)" : "Not set — required")}
             </View>
 
             <View style={globalStyles.footer}>

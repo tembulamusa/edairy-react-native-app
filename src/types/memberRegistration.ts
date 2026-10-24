@@ -113,6 +113,8 @@ export type MemberRegistrationData = {
     banking: MemberBankingInfo;
     next_of_kins: MemberNextOfKinInfo[];
     photos: MemberPhotoUploads;
+    /** The member's 4-digit eDairy app PIN (mandatory; sent as "pin", stored hashed by the API). */
+    login_pin: string;
 };
 
 export const EMPTY_MEMBER_REGISTRATION: MemberRegistrationData = {
@@ -159,6 +161,7 @@ export const EMPTY_MEMBER_REGISTRATION: MemberRegistrationData = {
         id_back_photo: null,
         passport_photo: null,
     },
+    login_pin: "",
 };
 
 /** Strip person-only personal fields when registering a non-individual member. */

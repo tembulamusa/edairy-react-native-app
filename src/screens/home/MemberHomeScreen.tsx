@@ -3,11 +3,13 @@ import {
     ActivityIndicator,
     Alert,
     Linking,
+    Modal,
     RefreshControl,
     SafeAreaView,
     ScrollView,
     StyleSheet,
     Text,
+    TextInput,
     TouchableOpacity,
     View,
 } from "react-native";
@@ -20,7 +22,12 @@ import {
     fetchMemberCreditEligibility,
     type MemberCreditEligibility,
 } from "../../services/cashoutService";
-import { getStoredMemberProfile, MEMBER_PROFILE_KEY, type MemberProfile } from "../../services/memberAuth";
+import {
+    changeMemberPin,
+    getStoredMemberProfile,
+    MEMBER_PROFILE_KEY,
+    type MemberProfile,
+} from "../../services/memberAuth";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { colors } from "../../theme/designTokens";
 
@@ -36,6 +43,32 @@ export default function MemberHomeScreen() {
     const [refreshing, setRefreshing] = useState(false);
     const [cashoutOpen, setCashoutOpen] = useState(false);
     const [listKey, setListKey] = useState(0);
+    const [pinOpen, setPinOpen] = useState(false);
+    const [pinForm, setPinForm] = useState({ current: "", next: "", confirm: "" });
+    const [pinError, setPinError] = useState<string | null>(null);
+    const [pinBusy, setPinBusy] = useState(false);
+
+    const saveNewPin = async () => {
+        setPinError(null);
+        if (!/^\d{4}$/.test(pinForm.current)) {
+            setPinError("Enter your current 4-digit PIN.");
+            return;
+        }
+        if (pinForm.next !== pinForm.confirm) {
+            setPinError("The new PINs do not match.");
+            return;
+        }
+        setPinBusy(true);
+        const error = await changeMemberPin(pinForm.current, pinForm.next, profile);
+        setPinBusy(false);
+        if (error) {
+            setPinError(error);
+            return;
+        }
+        setPinOpen(false);
+        setPinForm({ current: "", next: "", confirm: "" });
+        Alert.alert("PIN changed", "Use your new PIN next time you sign in.");
+    };
 
     const loadProfile = useCallback(async () => {
         const stored = await getStoredMemberProfile();
@@ -173,6 +206,10 @@ export default function MemberHomeScreen() {
                     </View>
                 ) : null}
 
+                <TouchableOpacity onPress={() => setPinOpen(true)} accessibilityRole="button" style={styles.changePin}>
+                    <Text style={styles.supportLink}>Change PIN</Text>
+                </TouchableOpacity>
+
                 <TouchableOpacity
                     onPress={() => void Linking.openURL(`tel:${supportPhone.replace(/[^0-9+]/g, "")}`)}
                     accessibilityRole="button"
@@ -202,6 +239,38 @@ export default function MemberHomeScreen() {
                     supportPhone={supportPhone}
                 />
             ) : null}
+            <Modal visible={pinOpen} transparent animationType="fade" onRequestClose={() => setPinOpen(false)}>
+                <View style={styles.modalBackdrop}>
+                    <View style={styles.modalCard}>
+                        <Text style={styles.modalTitle}>Change PIN</Text>
+                        {([
+                            ["current", "Current PIN"],
+                            ["next", "New PIN"],
+                            ["confirm", "Confirm new PIN"],
+                        ] as const).map(([key, label]) => (
+                            <View key={key}>
+                                <Text style={styles.cardLabel}>{label}</Text>
+                                <TextInput
+                                    style={styles.pinInput}
+                                    value={pinForm[key]}
+                                    onChangeText={(t) => setPinForm((f) => ({ ...f, [key]: t.replace(/\D/g, "") }))}
+                                    keyboardType="number-pad"
+                                    secureTextEntry
+                                    maxLength={4}
+                                    placeholder="••••"
+                                />
+                            </View>
+                        ))}
+                        {pinError ? <Text style={styles.pinError}>{pinError}</Text> : null}
+                        <TouchableOpacity style={[styles.primaryButton, pinBusy && styles.primaryButtonMuted]} onPress={() => void saveNewPin()} disabled={pinBusy}>
+                            {pinBusy ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryButtonText}>Save PIN</Text>}
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={() => setPinOpen(false)} style={styles.changePin}>
+                            <Text style={styles.supportLink}>Cancel</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </Modal>
         </SafeAreaView>
     );
 }
@@ -240,5 +309,21 @@ const styles = StyleSheet.create({
     primaryButtonText: { color: "#fff", fontSize: 16, fontWeight: "700" },
     blocked: { color: "#B45309", marginTop: 10, fontSize: 13 },
     support: { textAlign: "center", color: "#374151", fontSize: 14 },
+    changePin: { alignItems: "center", paddingVertical: 10 },
+    modalBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.45)", justifyContent: "center", padding: 24 },
+    modalCard: { backgroundColor: "#fff", borderRadius: 14, padding: 20 },
+    modalTitle: { fontSize: 18, fontWeight: "700", color: "#111827", marginBottom: 12 },
+    pinInput: {
+        borderWidth: 1,
+        borderColor: colors.border,
+        borderRadius: 10,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+        fontSize: 18,
+        marginTop: 4,
+        marginBottom: 12,
+        color: "#111827",
+    },
+    pinError: { color: "#DC2626", marginBottom: 10 },
     supportLink: { color: colors.primary, fontWeight: "700" },
 });

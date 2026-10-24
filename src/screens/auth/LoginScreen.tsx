@@ -26,6 +26,7 @@ import { checkConnectivity } from "../../services/connectivity";
 import { prepareDeviceOffline } from "../../services/networkControl";
 import { isValidEmail } from "../../utils/loginCredentials";
 import { markStaffSession, normalizeKenyanPhone, signInMember } from "../../services/memberAuth";
+import MemberPinSetupModal from "../../components/modals/MemberPinSetupModal";
 
 export default function LoginScreen({ navigation }: any) {
     const [email, setEmail] = useState("");
@@ -39,25 +40,36 @@ export default function LoginScreen({ navigation }: any) {
     // "farmer": members sign in with their phone number + ID number to borrow on their own.
     const [mode, setMode] = useState<"farmer" | "staff">("farmer");
     const [phone, setPhone] = useState("");
-    const [idNumber, setIdNumber] = useState("");
+    const [pin, setPin] = useState("");
+    const [pinSetupOpen, setPinSetupOpen] = useState(false);
+
+    const goToMemberHome = () => navigation.reset({ index: 0, routes: [{ name: "MemberHome" }] });
 
     const handleMemberLogin = async () => {
         if (!normalizeKenyanPhone(phone)) {
             Alert.alert("Phone number", "Enter your phone number, e.g. 0712345678, 712345678 or 254712345678.");
             return;
         }
-        if (!idNumber.trim()) {
-            Alert.alert("ID number", "Enter your national ID number.");
+        if (!/^\d{4}$/.test(pin)) {
+            Alert.alert("PIN", "Enter your 4-digit PIN.");
             return;
         }
         setLoading(true);
         try {
-            const result = await signInMember({ phone, idNumber, login });
+            const result = await signInMember({ phone, pin, login });
             if (!result.success) {
+                setPin("");
+                if (result.needsPinSetup) {
+                    Alert.alert("Set your PIN", result.errorMessage, [
+                        { text: "Cancel", style: "cancel" },
+                        { text: "Set PIN", onPress: () => setPinSetupOpen(true) },
+                    ]);
+                    return;
+                }
                 Alert.alert("Sign In Failed", result.errorMessage);
                 return;
             }
-            navigation.reset({ index: 0, routes: [{ name: "MemberHome" }] });
+            goToMemberHome();
         } catch (error: any) {
             Alert.alert("Sign In Failed", error?.message || "Something went wrong");
         } finally {
@@ -302,21 +314,20 @@ export default function LoginScreen({ navigation }: any) {
                             autoCorrect={false}
                             maxLength={16}
                         />
-                        <Text style={[globalStyles.label, { color: "#fff" }]}>ID number</Text>
+                        <Text style={[globalStyles.label, { color: "#fff" }]}>PIN</Text>
                         <TextInput
-                            placeholder="National ID number"
+                            placeholder="4-digit PIN"
                             placeholderTextColor="#d1d5db"
                             style={globalStyles.input}
-                            value={idNumber}
-                            onChangeText={setIdNumber}
-                            autoCapitalize="characters"
-                            autoCorrect={false}
-                            keyboardType="default"
-                            maxLength={20}
+                            value={pin}
+                            onChangeText={(t) => setPin(t.replace(/\D/g, ""))}
+                            keyboardType="number-pad"
+                            secureTextEntry
+                            maxLength={4}
                         />
-                        <Text style={styles.hint}>
-                            Use the phone number and ID number registered with your dairy.
-                        </Text>
+                        <TouchableOpacity onPress={() => setPinSetupOpen(true)} style={styles.forgot}>
+                            <Text style={styles.forgotText}>Set or forgot PIN?</Text>
+                        </TouchableOpacity>
                         <TouchableOpacity
                             style={[globalStyles.button, loading && { opacity: 0.6 }]}
                             onPress={handleMemberLogin}
@@ -381,6 +392,16 @@ export default function LoginScreen({ navigation }: any) {
                 )}
             </ScrollView>
 
+            <MemberPinSetupModal
+                visible={pinSetupOpen}
+                initialPhone={phone}
+                onClose={() => setPinSetupOpen(false)}
+                onSignedIn={() => {
+                    setPinSetupOpen(false);
+                    goToMemberHome();
+                }}
+            />
+
             <OfflineLoginPromptModal
                 visible={unreachablePromptVisible}
                 hasCachedCredentials={hasCachedCredentials}
@@ -416,6 +437,17 @@ const styles = StyleSheet.create({
     },
     modeTextActive: {
         color: "#0f766e",
+    },
+    forgot: {
+        alignSelf: "flex-end",
+        marginTop: -6,
+        marginBottom: 16,
+        paddingVertical: 4,
+    },
+    forgotText: {
+        color: "#fff",
+        fontWeight: "600",
+        textDecorationLine: "underline",
     },
     hint: {
         color: "#e5e7eb",

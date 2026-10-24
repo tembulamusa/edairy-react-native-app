@@ -9,6 +9,7 @@ import DBUInfoForm from "../../components/forms/DBUInfo";
 import BankingInfoForm from "../../components/forms/BankingInfoForm";
 import NextOfKin from "../../components/forms/NextOfKin";
 import MemberPhotosForm from "../../components/forms/MemberPhotosForm";
+import MemberPinStep from "../../components/forms/MemberPinStep";
 import ConfirmationScreen from "./ConfirmationScreen";
 import makeRequest from "../../components/utils/makeRequest";
 import { buildMemberRegistrationFormData } from "../../utils/memberRegistrationPayload";
@@ -34,6 +35,7 @@ const STEP_LABELS = [
     "Banking",
     "Contacts",
     "Photos",
+    "PIN",
     "Review",
 ];
 
@@ -224,6 +226,19 @@ export default function RegistrationWizard() {
                 );
             case 6:
                 return (
+                    <MemberPinStep
+                        initialPin={data.login_pin}
+                        primaryPhone={data.personal.primary_phone}
+                        idNo={data.personal.id_no}
+                        onPrevious={() => setStep(5)}
+                        onNext={(pin) => {
+                            updateSection("login_pin", pin);
+                            setStep(7);
+                        }}
+                    />
+                );
+            case 7:
+                return (
                     <ConfirmationScreen
                         data={data}
                         onEditMemberType={() => setStep(0)}
@@ -232,6 +247,7 @@ export default function RegistrationWizard() {
                         onEditBanking={() => setStep(3)}
                         onEditNextOfKin={() => setStep(4)}
                         onEditPhotos={() => setStep(5)}
+                        onEditPin={() => setStep(6)}
                         onFinish={registerMember}
                     />
                 );
