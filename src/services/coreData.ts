@@ -13,7 +13,8 @@ import {
     refreshStoreSalesReferenceDataFromServer,
     type StoreSalesReferenceData,
 } from "./storeSalesReferenceData";
-import { initDatabase, saveReferenceSyncMetaForKey } from "./offlineDatabase";
+import { getMemberTypes, initDatabase, saveReferenceSyncMetaForKey } from "./offlineDatabase";
+import { refreshMemberTypesFromServer } from "../utils/memberType";
 import {
     loadBankReferenceDataFromSQLite,
     refreshBankReferenceDataFromServer,
@@ -25,7 +26,7 @@ import { notifyAuthSessionInvalid } from "./authTokenStore";
 export const CORE_DATA_SYNC_KEY = "core_data";
 
 export const CORE_DATA_SETTINGS_MESSAGE =
-    'Offline core data is missing. Connect to the internet, open Settings, and tap "Update Online Data" to download members, customers, stores, routes, route centers, transporters, shifts, cans, banks and bank branches.';
+    'Offline core data is missing. Connect to the internet, open Settings, and tap "Update Online Data" to download members, member types, customers, stores, routes, route centers, transporters, shifts, cans, banks and bank branches.';
 
 /** Ordered steps reported during Update Online Data (real download progress). */
 export const CORE_DATA_PROGRESS_STEPS = [
@@ -37,6 +38,7 @@ export const CORE_DATA_PROGRESS_STEPS = [
     { key: "route_centers", label: "Updating route centers…" },
     { key: "stores", label: "Updating stores…" },
     { key: "customers", label: "Updating customers…" },
+    { key: "member_types", label: "Updating member types…" },
     { key: "banks", label: "Updating banks & branches…" },
     { key: "finalize", label: "Finishing up…" },
 ] as const;
@@ -120,7 +122,9 @@ export async function hasCoreData(): Promise<boolean> {
 
 async function saveCoreDataSyncMeta(snapshot: CoreDataSnapshot): Promise<void> {
     const bankData = await loadBankReferenceDataFromSQLite().catch(() => ({ banks: [], bankBranches: [] }));
+    const memberTypes = await getMemberTypes().catch(() => []);
     await saveReferenceSyncMetaForKey(CORE_DATA_SYNC_KEY, {
+        member_types: memberTypes.length,
         banks: bankData.banks.length,
         bank_branches: bankData.bankBranches.length,
         members: snapshot.memberKilos.members.length,
@@ -258,6 +262,16 @@ export async function refreshCoreDataFromServer(options?: {
             console.error("[CORE-DATA] Milk delivery download failed:", error);
         }
 
+        // Member types are for member registration (Individual, School, Company, …); a failure here
+        // does not block core data.
+        let memberTypesError: string | null = null;
+        try {
+            await refreshMemberTypesFromServer({ logContext, onStep: reportStep });
+        } catch (error: any) {
+            memberTypesError = error?.message || String(error);
+            console.warn("[CORE-DATA] Member types download failed:", error);
+        }
+
         // Banks / branches are for member registration; a failure here does not block core data.
         let banksError: string | null = null;
         try {
@@ -267,7 +281,7 @@ export async function refreshCoreDataFromServer(options?: {
             console.warn("[CORE-DATA] Banks download failed:", error);
         }
 
-        const authRejected = [memberKilosError, storeSalesError, milkDeliveryError, banksError].some(
+        const authRejected = [memberKilosError, storeSalesError, milkDeliveryError, memberTypesError, banksError].some(
             isAuthFailure
         );
         if (authRejected && options?.allowReauth !== false) {

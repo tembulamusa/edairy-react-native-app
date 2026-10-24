@@ -48,6 +48,8 @@ export function getPersonalInfoStepTitle(memberTypeName?: string): string {
 }
 
 import fetchCommonData from "../components/utils/fetchCommonData";
+import { getMemberTypes, initDatabase, saveMemberTypes } from "../services/offlineDatabase";
+import { checkConnectivity } from "../services/connectivity";
 
 export type MemberTypeRecord = {
     id: number;
@@ -55,20 +57,59 @@ export type MemberTypeRecord = {
     description?: string;
 };
 
-/** Load member types from GET /member-types. */
+function toMemberTypeRecords(types: unknown): MemberTypeRecord[] {
+    return (Array.isArray(types) ? types : [])
+        .filter((type: any) => type?.id != null && type?.name)
+        .map((type: any) => ({
+            id: Number(type.id),
+            name: String(type.name),
+            description: type.description ? String(type.description) : undefined,
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Core data step: download member types (GET /member-types) and keep them in SQLite so
+ * registration works offline. Returns how many were saved.
+ */
+export async function refreshMemberTypesFromServer(options?: {
+    logContext?: string;
+    onStep?: (step: { key: string; label: string }) => void | Promise<void>;
+}): Promise<number> {
+    await initDatabase();
+    await options?.onStep?.({ key: "member_types", label: "Updating member types…" });
+    const types = await fetchCommonData({
+        name: "member-types",
+        direct: true,
+        cachable: false,
+        logContext: options?.logContext ?? "MemberTypes",
+        params: { limit: 300 },
+    });
+    if (types && typeof types === "object" && "error" in (types as any)) {
+        throw new Error(String((types as any).error || "Could not download member types"));
+    }
+    return saveMemberTypes(Array.isArray(types) ? types : []);
+}
+
+/** Member types for registration: from the server when online (and saved), else the offline copy. */
 export async function fetchMemberTypes(): Promise<MemberTypeRecord[]> {
+    if (await checkConnectivity().catch(() => false)) {
+        try {
+            await refreshMemberTypesFromServer({ logContext: "MemberRegistration" });
+        } catch (error) {
+            console.warn("[MemberTypes] download failed, using offline copy:", error);
+        }
+    }
+    const stored = toMemberTypeRecords(await getMemberTypes());
+    if (stored.length > 0) {
+        return stored;
+    }
+    // Nothing saved yet (e.g. first run before Update Online Data): try the API directly.
     const types = await fetchCommonData({
         name: "member-types",
         direct: true,
         cachable: true,
         logContext: "MemberRegistration",
     });
-
-    return (Array.isArray(types) ? types : [])
-        .filter((type) => type?.id != null && type?.name)
-        .map((type) => ({
-            id: Number(type.id),
-            name: String(type.name),
-            description: type.description ? String(type.description) : undefined,
-        }));
+    return toMemberTypeRecords(types);
 }

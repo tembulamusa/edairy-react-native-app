@@ -196,6 +196,14 @@ const createTables = async () => {
         `);
 
         await database.executeSql(`
+            CREATE TABLE IF NOT EXISTS member_types (
+                id INTEGER PRIMARY KEY,
+                data_json TEXT NOT NULL,
+                synced_at TEXT NOT NULL
+            );
+        `);
+
+        await database.executeSql(`
             CREATE TABLE IF NOT EXISTS bank_branches (
                 id INTEGER PRIMARY KEY,
                 bank_id INTEGER,
@@ -1990,6 +1998,39 @@ export async function saveBanks(banks: any[]): Promise<number> {
         saved += 1;
     }
     return saved;
+}
+
+/** Replace the saved member types (Individual, School, Company, …) with this list. */
+export async function saveMemberTypes(memberTypes: any[]): Promise<number> {
+    if (!Array.isArray(memberTypes) || memberTypes.length === 0) {
+        return 0;
+    }
+    const db = database || await initDatabase();
+    const now = new Date().toISOString();
+    await db.executeSql('DELETE FROM member_types');
+    let saved = 0;
+    for (const type of memberTypes) {
+        if (type?.id == null) {
+            continue;
+        }
+        await db.executeSql(
+            `INSERT OR REPLACE INTO member_types (id, data_json, synced_at) VALUES (?, ?, ?)`,
+            [type.id, JSON.stringify(type), now]
+        );
+        saved += 1;
+    }
+    return saved;
+}
+
+export async function getMemberTypes(): Promise<any[]> {
+    try {
+        const db = database || await initDatabase();
+        const result = await db.executeSql('SELECT data_json FROM member_types ORDER BY id ASC');
+        return parseJsonRows(result);
+    } catch (error) {
+        console.error('[DB] Error getting member types:', error);
+        return [];
+    }
 }
 
 export async function getBanks(): Promise<any[]> {
