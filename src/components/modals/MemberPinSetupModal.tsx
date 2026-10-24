@@ -126,14 +126,14 @@ export default function MemberPinSetupModal({ visible, initialPhone, onClose, on
                         {step === "details" ? (
                             <>
                                 <Text style={styles.text}>
-                                    Enter the phone number and ID number registered with your dairy. We will send an SMS code to that phone.
+                                    Enter the phone number and ID number (or member number for schools, companies and groups) registered with your dairy. We will send an SMS code to that phone.
                                 </Text>
                                 <Text style={styles.label}>Phone number</Text>
                                 <TextInput style={styles.input} value={phone} onChangeText={setPhone} keyboardType="phone-pad"
                                     placeholder="0712 345 678" placeholderTextColor={colors.textMuted} maxLength={16} />
-                                <Text style={styles.label}>ID number</Text>
+                                <Text style={styles.label}>ID number or member number</Text>
                                 <TextInput style={styles.input} value={idNumber} onChangeText={setIdNumber} autoCapitalize="characters"
-                                    placeholder="National ID number" placeholderTextColor={colors.textMuted} maxLength={20} />
+                                    placeholder="ID number or member number" placeholderTextColor={colors.textMuted} maxLength={20} />
                                 {error ? <Text style={styles.error}>{error}</Text> : null}
                                 <TouchableOpacity style={[styles.button, busy && styles.disabled]} onPress={sendCode} disabled={busy}>
                                     {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Send SMS code</Text>}

@@ -151,7 +151,7 @@ export async function requestPinCode(phoneInput: string, idNumberInput: string):
     const phone = normalizeKenyanPhone(phoneInput);
     if (!phone) return { success: false, errorMessage: "Enter a valid phone number, e.g. 0712345678." };
     const idNumber = normalizeIdNumber(idNumberInput);
-    if (!idNumber) return { success: false, errorMessage: "Enter your ID number." };
+    if (!idNumber) return { success: false, errorMessage: "Enter your ID number (or member number)." };
     const [status, response] = await makeRequest({
         url: "member-pin/otp",
         method: "POST",
