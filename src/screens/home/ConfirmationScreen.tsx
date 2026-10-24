@@ -10,7 +10,7 @@ import {
 import { useNavigation } from "@react-navigation/native";
 import { globalStyles } from "../../styles";
 import type { MemberRegistrationData } from "../../types/memberRegistration";
-import { isIndividualMemberType, getMemberPrimaryNameLabel, getPersonalInfoStepTitle } from "../../utils/memberType";
+import { isIndividualMemberType, getPersonalInfoStepTitle } from "../../utils/memberType";
 
 interface Props {
     data: MemberRegistrationData;
@@ -80,17 +80,11 @@ export default function ConfirmationScreen({
                     </TouchableOpacity>
                 </View>
                 {isIndividual && renderRow("Title", personal.title)}
-                {isIndividual ? (
-                    <>
-                        {renderRow("First Name", personal.first_name)}
-                        {renderRow("Last Name", personal.last_name)}
-                        {renderRow("Other Names", personal.other_names)}
-                    </>
-                ) : (
-                    renderRow(getMemberPrimaryNameLabel(member_type.member_type_name), personal.first_name)
-                )}
+                {renderRow("First Name", personal.first_name)}
+                {renderRow("Last Name", personal.last_name)}
+                {isIndividual && renderRow("Other Names", personal.other_names)}
                 {isIndividual && renderRow("ID No", personal.id_no)}
-                {isIndividual && renderRow("Gender", personal.gender)}
+                {renderRow("Gender", personal.gender)}
                 {isIndividual && renderRow("Date of Birth", personal.date_of_birth)}
                 {isIndividual && renderRow("Marital Status", personal.marital_status)}
                 {isIndividual && renderRow("ID Date of Issue", personal.id_date_of_issue)}
@@ -176,12 +170,8 @@ export default function ConfirmationScreen({
                 </View>
                 <View style={globalStyles.imageRow}>
                     {[
-                        ...(isIndividual
-                            ? [
-                                  { label: "ID Front", asset: photos.id_front_photo },
-                                  { label: "ID Back", asset: photos.id_back_photo },
-                              ]
-                            : []),
+                        { label: "ID Front", asset: photos.id_front_photo },
+                        { label: "ID Back", asset: photos.id_back_photo },
                         { label: "Passport", asset: photos.passport_photo },
                     ].map(({ label, asset }) => (
                         <View key={label} style={globalStyles.imageSlot}>

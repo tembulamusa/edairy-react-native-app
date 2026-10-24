@@ -22,13 +22,20 @@ export function extractAuthToken(response: any): string | null {
         return null;
     }
 
-    return (
-        response.token ||
-        response.access_token ||
-        response.data?.token ||
-        response.data?.access_token ||
-        null
-    );
+    const candidates = [
+        response.token,
+        response.access_token,
+        response.data?.token,
+        response.data?.access_token,
+    ];
+
+    for (const candidate of candidates) {
+        if (typeof candidate === "string" && candidate.trim()) {
+            return candidate.trim();
+        }
+    }
+
+    return null;
 }
 
 export function extractLoginErrorMessage(response: any, status?: number): string {

@@ -10,6 +10,7 @@ import {
     TextInput,
     ActivityIndicator,
     ScrollView,
+    RefreshControl,
 } from "react-native";
 // @ts-ignore - react-native-sqlite-storage doesn't have types
 import SQLite from 'react-native-sqlite-storage';
@@ -17,6 +18,7 @@ import BluetoothConnectionModal from '../../components/modals/BluetoothConnectio
 import ReferenceDataMissingBanner from '../../components/ReferenceDataMissingBanner';
 import useBluetoothService from "../../hooks/useBluetoothService";
 import { isBleAdapterReady, subscribeBleStateChange } from "../../utils/sharedBleManager";
+import { colors } from "../../theme/designTokens";
 
 // Use require for hooks to avoid import issues
 // const useBLEService = require("../../hooks/useBLEService").default;
@@ -141,63 +143,23 @@ const clearLastScaleDevice = async (): Promise<void> => {
     }
 };
 
-// Show location permission prompt only once per session; after that allow user to proceed (scan will run)
-let hasShownLocationPermissionForScale = false;
-
+// Ensure BLE permissions + Location services before scale use (Android 12–14)
 const checkBluetoothSetup = async () => {
-    const { PermissionsAndroid, Platform, Alert } = require("react-native");
-
-    if (Platform.OS !== 'android') return true;
-
     try {
         console.log('[SETUP] Checking Bluetooth setup...');
-
-        const locationGranted = await PermissionsAndroid.check(
-            PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
-        );
-
-        if (!locationGranted) {
-            if (hasShownLocationPermissionForScale) {
-                // Already asked once; let user proceed (scan may still work or show no devices)
-                return true;
-            }
-            hasShownLocationPermissionForScale = true;
-            Alert.alert(
-                'Location Permission Required',
-                'Bluetooth device scanning requires location permission. This is used only for finding nearby Bluetooth devices and is not used for GPS tracking.',
-                [
-                    {
-                        text: 'Grant Permission',
-                        onPress: async () => {
-                            try {
-                                const result = await PermissionsAndroid.request(
-                                    PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
-                                );
-                                if (result === PermissionsAndroid.RESULTS.GRANTED) {
-                                    console.log('[SETUP] Location permission granted');
-                                } else {
-                                    console.log('[SETUP] Location permission denied');
-                                }
-                            } catch (e) {
-                                console.error('[SETUP] Error requesting location permission:', e);
-                            }
-                        }
-                    },
-                    { text: 'Cancel', style: 'cancel', onPress: () => { } }
-                ]
-            );
-            return false;
+        const { ensureAndroidBleReadyForScale } = require("../../utils/bluetoothPermissions");
+        const ready = await ensureAndroidBleReadyForScale();
+        if (ready) {
+            console.log('[SETUP] Bluetooth setup check passed');
         }
-
-        console.log('[SETUP] Bluetooth setup check passed');
-        return true;
+        return ready;
     } catch (error) {
         console.error('[SETUP] Bluetooth setup check failed:', error);
         return false;
     }
 };
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import fetchCommonData, { clearSpecificCommonDataCache } from "../../components/utils/fetchCommonData.ts";
+import { clearSpecificCommonDataCache } from "../../components/utils/fetchCommonData.ts";
 import makeRequest from "../../components/utils/makeRequest.ts";
 import useCan from "../../hooks/useCan";
 import { can as checkPermission } from "../../utils/permissions";
@@ -208,7 +170,8 @@ import { getTransporterDisplayName, toTransporterDropdownItems } from "../../uti
 import {
     getRouteDisplayName,
     getRouteCenterDisplayName,
-    filterRouteCentersForRoute,
+    autoSelectRouteForTransporter,
+    getRouteDropdownValue,
     toRouteCenterDropdownItems,
     toRouteDropdownItems,
 } from "../../utils/route";
@@ -220,6 +183,7 @@ import {
 } from "../../utils/shift";
 import { getMeasuringCan, saveMeasuringCan, initDatabase, insertOfflineData, OFFLINE_SYNC_ENDPOINTS, MEMBER_KILOS_SYNC_KEY } from "../../services/offlineDatabase";
 import {
+    fetchRouteCentersForRoute,
     hasMemberKilosReferenceData,
     loadMemberKilosReferenceDataFromSQLite,
 } from "../../services/offlineReferenceData";
@@ -243,16 +207,22 @@ import {
     getPendingReceiptsStorageKey,
     logMilkJournalPost,
 } from "../../utils/memberKilosJournalReceipts";
+import { getDairyName, DEFAULT_DAIRY_NAME } from "../../utils/userPreferences";
 import DropDownPicker from "react-native-dropdown-picker";
 import { renderDropdownItem } from "../../assets/styles/all.tsx";
-import CashoutFormModal from "../../components/modals/CashoutFormModal.tsx";
+import CashoutRequestModal from "../../components/modals/CashoutRequestModal";
 import SuccessModal from "../../components/modals/SuccessModal.tsx";
+import MemberBalanceCard from "../../components/MemberBalanceCard";
+import useMemberBalances from "../../hooks/useMemberBalances";
+import type { MemberBalanceField } from "../../services/memberBalanceService";
 import MaterialIcons from "react-native-vector-icons/MaterialIcons";
 import { useNavigation, useFocusEffect } from "@react-navigation/native";
 import { globalStyles, getDropdownPickerModalProps } from "../../styles.ts";
 
 // At the top of the file (best effort if multiple import blocks)
 declare module 'react-native-vector-icons/MaterialIcons';
+
+const MEMBER_KILOS_BALANCE_FIELDS: MemberBalanceField[] = ["creditLimit", "milk"];
 
 const PERM_MILK_JOURNALS_VIEW = "milk-journals.view";
 const PERM_MILK_JOURNALS_CREATE = "milk-journals.create";
@@ -273,23 +243,6 @@ const getDropdownColStyle = (zIndex: number) => ({
     zIndex,
     elevation: zIndex / 1000,
 });
-
-const autoSelectRouteForTransporter = (
-    selectedTransporter: any,
-    routes: any[],
-    setRouteValue: (value: number) => void,
-    setRoute: (route: any) => void
-) => {
-    if (!selectedTransporter?.route_id || !routes?.length) {
-        return;
-    }
-
-    const matchingRoute = routes.find((route: any) => route.id === selectedTransporter.route_id);
-    if (matchingRoute) {
-        setRouteValue(matchingRoute.id);
-        setRoute(matchingRoute);
-    }
-};
 
 const extractApiErrorMessage = (response: any, status?: number): string => {
     if (typeof response === "string" && response.trim()) {
@@ -344,12 +297,9 @@ const MemberKilosScreen = () => {
     const [isManualEntry, setIsManualEntry] = useState(false);
     const [scaleWeightText, setScaleWeightText] = useState<string>("");
     const [commonData, setCommonData] = useState<any>({});
+    const [dairyName, setDairyName] = useState(DEFAULT_DAIRY_NAME);
     const [loading, setLoading] = useState(false);
     const [referenceDataMissing, setReferenceDataMissing] = useState(false);
-    const [memberCreditLimit, setMemberCreditLimit] = useState<number | null>(null);
-    const [fetchingCredit, setFetchingCredit] = useState(false);
-    const [memberTotals, setMemberTotals] = useState<any>(null);
-    const [fetchingMemberTotals, setFetchingMemberTotals] = useState(false);
     const [errors, setErrors] = useState<any>({});
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -363,7 +313,6 @@ const MemberKilosScreen = () => {
     const [shiftItems, setShiftItems] = useState<any[]>([]);
     const [routeItems, setRouteItems] = useState<any[]>([]);
     const [centerItems, setCenterItems] = useState<any[]>([]);
-    const [allRouteCenters, setAllRouteCenters] = useState<any[]>([]);
     const [canItems, setCanItems] = useState<any[]>([]);
     const [measuringCanItems, setMeasuringCanItems] = useState<any[]>([]);
 
@@ -424,6 +373,7 @@ const MemberKilosScreen = () => {
     // Initialize SQLite database for scale storage
     useEffect(() => {
         initScaleDatabase();
+        void getDairyName().then(setDairyName);
     }, []);
 
     useEffect(() => {
@@ -448,19 +398,21 @@ const MemberKilosScreen = () => {
         if (transporter && commonData.routes && commonData.routes.length > 0) {
             console.log(`[MemberKilos] 🔄 Transporter changed to: ${getTransporterDisplayName(transporter)}, checking route_id: ${transporter.route_id}`);
 
-            if (transporter.route_id) {
-                const matchingRoute = commonData.routes.find((r: any) => r.id === transporter.route_id);
+            const transporterRouteId =
+                transporter.route_id ?? transporter.default_route_id;
+            if (transporterRouteId) {
+                const matchingRoute = findRouteById(commonData.routes, transporterRouteId);
                 if (matchingRoute) {
-                    // Only update if the route is different from currently selected
-                    if (routeValue !== matchingRoute.id) {
+                    const dropdownValue = getRouteDropdownValue(matchingRoute);
+                    if (routeValue !== dropdownValue) {
                         console.log(`[MemberKilos] ✅ Auto-selecting route: ${getRouteDisplayName(matchingRoute)} for transporter: ${getTransporterDisplayName(transporter)}`);
-                        setRouteValue(matchingRoute.id);
+                        setRouteValue(dropdownValue);
                         setRoute(matchingRoute);
                     } else {
                         console.log(`[MemberKilos] ℹ️ Route already selected: ${getRouteDisplayName(matchingRoute)}`);
                     }
                 } else {
-                    console.log(`[MemberKilos] ⚠️ Transporter ${getTransporterDisplayName(transporter)} has route_id ${transporter.route_id} but route not found`);
+                    console.log(`[MemberKilos] ⚠️ Transporter ${getTransporterDisplayName(transporter)} has route_id ${transporterRouteId} but route not found`);
                 }
             } else {
                 console.log(`[MemberKilos] ℹ️ Transporter ${getTransporterDisplayName(transporter)} has no route_id`);
@@ -492,7 +444,9 @@ const MemberKilosScreen = () => {
     } = scaleHook || {};
 
     // --- Printer hook for printing operations (BLE only) ---
-    const printerBluetooth = useBluetoothService({ deviceType: "printer" });
+    // Connect to the built-in InnerPrinter as soon as the screen opens (also asks for Bluetooth
+    // permission on a fresh install), so the first receipt prints without a manual connect.
+    const printerBluetooth = useBluetoothService({ deviceType: "printer", autoConnectOnMount: true });
 
     // --- Destructure for printer operations ---
     const {
@@ -852,19 +806,20 @@ const MemberKilosScreen = () => {
         }
     }, []);
 
-    const attemptAutoConnectPrinter = useCallback(async (): Promise<boolean> => {
+    /** Connects the InnerPrinter and returns the connected device (null when none). */
+    const attemptAutoConnectPrinter = useCallback(async (): Promise<any | null> => {
         if (!autoConnectInnerPrinter) {
-            return false;
+            return null;
         }
 
         const result = await autoConnectInnerPrinter();
         if (result) {
             await persistLastPrinter(result);
             await new Promise<void>((resolve) => setTimeout(() => resolve(), 1000));
-            return true;
+            return result;
         }
 
-        return false;
+        return null;
     }, [autoConnectInnerPrinter, persistLastPrinter]);
 
     // Show connection-failed alert only once, then let user proceed
@@ -904,7 +859,6 @@ const MemberKilosScreen = () => {
             cans: any[];
             routeCenters: any[];
         }) => {
-            setAllRouteCenters(routeCenters || []);
             setCommonData({
                 transporters,
                 routes,
@@ -1021,12 +975,7 @@ const MemberKilosScreen = () => {
                             setTransporter(matchedTransporter);
                             console.log(`[MemberKilos] ✅ Auto-selected transporter: ${getTransporterDisplayName(matchedTransporter)} (ID: ${matchedTransporter.id})`);
 
-                            autoSelectRouteForTransporter(
-                                matchedTransporter,
-                                routes || [],
-                                setRouteValue,
-                                setRoute
-                            );
+                            applyTransporterRoute(matchedTransporter, routes || []);
 
                             // Disable transporter dropdown if user is NOT an employee
                             if (!userGroups.includes("employee")) {
@@ -1043,12 +992,7 @@ const MemberKilosScreen = () => {
                     const onlyTransporter = transporters[0];
                     setTransporterValue(onlyTransporter.id);
                     setTransporter(onlyTransporter);
-                    autoSelectRouteForTransporter(
-                        onlyTransporter,
-                        routes || [],
-                        setRouteValue,
-                        setRoute
-                    );
+                    applyTransporterRoute(onlyTransporter, routes || []);
                     console.log(
                         `[MemberKilos] ✅ Auto-selected only transporter: ${getTransporterDisplayName(onlyTransporter)}`
                     );
@@ -1060,81 +1004,13 @@ const MemberKilosScreen = () => {
         loadCommonData();
     }, []);
 
-    // --- Fetch Credit Limit ---
-    useEffect(() => {
-        const fetchCreditLimit = async () => {
-            if (!memberValue) return;
-            setFetchingCredit(true);
-            try {
-                const [status, response] = await makeRequest({
-                    url: `member-credit-limit?member=${memberValue}`,
-                    method: "GET",
-                });
-
-                if (![200, 201].includes(status)) {
-                    console.warn(
-                        "[MemberKilos] Failed to fetch credit limit:",
-                        response?.message || status
-                    );
-                    setMemberCreditLimit(null);
-                    return;
-                }
-                setMemberCreditLimit(response?.data?.credit_limit ?? 0);
-            } catch (err) {
-                console.error("[MemberKilos] Failed to fetch credit limit:", err);
-                setMemberCreditLimit(null);
-            } finally {
-                setFetchingCredit(false);
-            }
-        };
-
-        fetchCreditLimit();
-    }, [memberValue]);
-
-    // --- Fetch Member Totals (pending entries) ---
-    const fetchMemberTotals = useCallback(async () => {
-        if (!memberValue) {
-            setMemberTotals(null);
-            return;
-        }
-        setFetchingMemberTotals(true);
-        try {
-            const allEntries = await fetchCommonData({
-                name: "customer_delivery_summary",
-                cachable: false,
-                direct: true,
-                logContext: "MemberKilos",
-            });
-
-            const pendingEntries = Array.isArray(allEntries)
-                ? allEntries.filter(
-                      (entry: any) =>
-                          entry.member_id === memberValue &&
-                          String(entry.status ?? "pending").toLowerCase() === "pending"
-                  )
-                : [];
-
-            // Sum quantity from pending journal entries
-            let totalQuantity = 0;
-            if (pendingEntries.length > 0) {
-                totalQuantity = pendingEntries.reduce((sum: number, entry: any) => {
-                    const quantity = parseFloat(entry.quantity || entry.net || entry.total_quantity || 0) || 0;
-                    return sum + quantity;
-                }, 0);
-            }
-
-            setMemberTotals(totalQuantity);
-        } catch (err) {
-            console.error('[MemberKilos] Error fetching member totals:', err);
-            setMemberTotals(null);
-        } finally {
-            setFetchingMemberTotals(false);
-        }
-    }, [memberValue]);
-
-    useEffect(() => {
-        fetchMemberTotals();
-    }, [fetchMemberTotals]);
+    // --- Member credit limit + milk balance (pending KG) ---
+    const {
+        balances: memberBalances,
+        refreshing: refreshingBalances,
+        error: memberBalancesError,
+        refresh: refreshMemberBalances,
+    } = useMemberBalances(memberValue, { fields: MEMBER_KILOS_BALANCE_FIELDS });
 
     // Keep selected can details fully loaded
     useEffect(() => {
@@ -1157,7 +1033,7 @@ const MemberKilosScreen = () => {
 
     useEffect(() => {
         if (routeValue && Array.isArray(commonData.routes)) {
-            const found = commonData.routes.find((r: any) => r.id === routeValue);
+            const found = findRouteById(commonData.routes, routeValue);
             if (found) {
                 setRoute(found);
             }
@@ -1214,6 +1090,20 @@ const MemberKilosScreen = () => {
         logContext: "MemberKilos",
     });
 
+    const applyTransporterRoute = useCallback(
+        (selectedTransporter: any, routes: any[]) => {
+            const selectedRouteId = autoSelectRouteForTransporter(
+                selectedTransporter,
+                routes || [],
+                setRouteValue
+            );
+            if (selectedRouteId != null) {
+                setRoute(findRouteById(routes, selectedRouteId));
+            }
+        },
+        []
+    );
+
     const handleTransporterSelect = useCallback(
         (val: number | null) => {
             if (val == null) {
@@ -1229,14 +1119,9 @@ const MemberKilosScreen = () => {
             }
 
             setTransporter(selectedTransporter);
-            autoSelectRouteForTransporter(
-                selectedTransporter,
-                commonData.routes || [],
-                setRouteValue,
-                setRoute
-            );
+            applyTransporterRoute(selectedTransporter, commonData.routes || []);
         },
-        [commonData.transporters, commonData.routes]
+        [applyTransporterRoute, commonData.transporters, commonData.routes]
     );
 
     const closeOtherDropdowns = useCallback((current: string) => {
@@ -1266,28 +1151,66 @@ const MemberKilosScreen = () => {
         setCenterItems([]);
     }, []);
 
-    // Filter cached route centers when a route is selected
+    // Load route centers for the selected route (route-centers API when online, SQLite when offline)
     useEffect(() => {
-        if (routeValue == null || routeValue === "") {
-            clearRouteCenterSelection();
-            return;
-        }
+        let cancelled = false;
 
-        setCenterValue(null);
-        setCenter(null);
+        const loadRouteCenters = async () => {
+            if (routeValue == null || routeValue === "") {
+                clearRouteCenterSelection();
+                return;
+            }
 
-        const centers = filterRouteCentersForRoute(allRouteCenters, routeValue as number);
-        setCenterItems(toRouteCenterDropdownItems(centers));
+            setCenterValue(null);
+            setCenter(null);
+            setCenterItems([]);
+            setCommonData((prev: any) => ({ ...prev, route_centers: [] }));
 
-        if (centers.length === 1) {
-            const onlyCenter = centers[0];
-            setCenterValue(onlyCenter.id);
-            setCenter({
-                id: onlyCenter.id,
-                center: getRouteCenterDisplayName(onlyCenter),
-            });
-        }
-    }, [routeValue, allRouteCenters, clearRouteCenterSelection]);
+            try {
+                const centers = await fetchRouteCentersForRoute(routeValue as number, {
+                    logContext: "MemberKilos",
+                    routes: commonData.routes,
+                });
+
+                if (cancelled) {
+                    return;
+                }
+
+                setCommonData((prev: any) => ({ ...prev, route_centers: centers }));
+                setCenterItems(toRouteCenterDropdownItems(centers));
+
+                if (centers.length === 0) {
+                    // Every route must have at least one center.
+                    Alert.alert(
+                        "No Center Found",
+                        "No center was found for the selected route. Every route needs at least one center before milk can be recorded. Check your connection or ask an admin to add a center for this route.",
+                        [{ text: "OK" }]
+                    );
+                }
+
+                if (centers.length === 1) {
+                    const onlyCenter = centers[0];
+                    setCenterValue(onlyCenter.id);
+                    setCenter({
+                        id: onlyCenter.id,
+                        center: getRouteCenterDisplayName(onlyCenter),
+                    });
+                }
+            } catch (error) {
+                if (cancelled) {
+                    return;
+                }
+                console.error("[MemberKilos] Error loading route centers:", error);
+                clearRouteCenterSelection();
+            }
+        };
+
+        void loadRouteCenters();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [routeValue, commonData.routes, clearRouteCenterSelection]);
 
     useEffect(() => {
         if (measuringCanValue && Array.isArray(commonData?.cans)) {
@@ -1884,9 +1807,10 @@ const MemberKilosScreen = () => {
             if (!connectedPrinter) {
                 try {
                     console.log("[PRINT] Attempting auto-connect...");
+                    // Use the device returned by the connect; screen state still holds the old (null) value.
                     const connected = await attemptAutoConnectPrinter();
-                    if (connected && connectedPrinterDevice) {
-                        connectedPrinter = connectedPrinterDevice;
+                    if (connected) {
+                        connectedPrinter = connected;
                     }
                 } catch (connectErr) {
                     console.error("[PRINT] Error connecting:", connectErr);
@@ -2014,6 +1938,16 @@ const MemberKilosScreen = () => {
             return;
         }
 
+        if (centerValue == null) {
+            Alert.alert(
+                "Missing Center",
+                (commonData.route_centers || []).length === 0
+                    ? "The selected route has no center. Every route must have a center before milk can be recorded."
+                    : "Please select the center for this route before sending."
+            );
+            return;
+        }
+
         const hasNegativeNet = entries.some((entry) => {
             const net = entry?.net ?? 0;
             return net < 0;
@@ -2113,6 +2047,7 @@ const MemberKilosScreen = () => {
                     shiftId: capturedShiftValue,
                     routeId: capturedRouteValue,
                     centerId: capturedCenterValue,
+                    dairyName,
                 });
 
                 if (receiptTexts.length > 0) {
@@ -2153,6 +2088,7 @@ const MemberKilosScreen = () => {
                 shiftId: capturedShiftValue,
                 routeId: capturedRouteValue,
                 centerId: capturedCenterValue,
+                dairyName,
             });
 
             console.log(
@@ -2160,7 +2096,7 @@ const MemberKilosScreen = () => {
             );
 
             setSuccessModalVisible(true);
-            fetchMemberTotals();
+            void refreshMemberBalances();
 
             setEntries([]);
             setTotalCans(0);
@@ -2223,6 +2159,16 @@ const MemberKilosScreen = () => {
                 nestedScrollEnabled={true}
                 keyboardShouldPersistTaps="handled"
                 scrollEnabled={!isAnyDropdownOpen}
+                refreshControl={
+                    memberValue ? (
+                        <RefreshControl
+                            refreshing={refreshingBalances}
+                            onRefresh={() => void refreshMemberBalances()}
+                            colors={[colors.primary]}
+                            tintColor={colors.primary}
+                        />
+                    ) : undefined
+                }
             >
                 <ReferenceDataMissingBanner visible={referenceDataMissing} />
 
@@ -2234,7 +2180,7 @@ const MemberKilosScreen = () => {
                         onValueChange={handleViewModeChange}
                         disabled={!canToggleKilos}
                         trackColor={{ false: "#d1d5db", true: "#a7f3d0" }}
-                        thumbColor={viewMode ? "#16a34a" : "#f1f5f9"}
+                        thumbColor={viewMode ? "#1E88E5" : "#f1f5f9"}
                         style={{ transform: [{ scaleX: 1.4 }, { scaleY: 1.4 }] }} // bigger switch
                     />
                 </View>
@@ -2363,7 +2309,7 @@ const MemberKilosScreen = () => {
                                     }}
                                     setValue={(val: any) => {
                                         setRouteValue(val as number);
-                                        const sel = (commonData.routes || []).find((r: any) => r.id === val);
+                                        const sel = findRouteById(commonData.routes, val as number);
                                         if (sel) setRoute(sel);
                                         clearRouteCenterSelection();
                                     }}
@@ -2634,52 +2580,56 @@ const MemberKilosScreen = () => {
                         )}
 
                         {/* Bluetooth Connection Status - Compact */}
-                        <View style={{ marginVertical: 6, padding: 8, backgroundColor: '#f8fafc', borderRadius: 6, borderWidth: 1, borderColor: '#e2e8f0' }}>
+                        <TouchableOpacity
+                            activeOpacity={0.7}
+                            onPress={() => setScaleModalVisible(true)}
+                            disabled={isConnectingScale || isScanningScale}
+                            style={{ marginVertical: 6, padding: 8, backgroundColor: '#f8fafc', borderRadius: 6, borderWidth: 1, borderColor: '#e2e8f0' }}
+                        >
                             {isConnectingScale && !connectedScaleDevice ? (
                                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
-                                    <ActivityIndicator size="small" color="#3b82f6" />
-                                    <Text style={{ marginLeft: 6, color: '#3b82f6', fontWeight: '500', fontSize: 12 }}>
+                                    <ActivityIndicator size="small" color={colors.primary} />
+                                    <Text style={{ marginLeft: 6, color: colors.primary, fontWeight: '500', fontSize: 12 }}>
                                         Connecting to scale...
                                     </Text>
                                 </View>
                             ) : isScanningScale ? (
                                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
-                                    <ActivityIndicator size="small" color="#3b82f6" />
-                                    <Text style={{ marginLeft: 6, color: '#3b82f6', fontWeight: '500', fontSize: 12 }}>
+                                    <ActivityIndicator size="small" color={colors.primary} />
+                                    <Text style={{ marginLeft: 6, color: colors.primary, fontWeight: '500', fontSize: 12 }}>
                                         Scanning for devices...
                                     </Text>
                                 </View>
                             ) : connectedScaleDevice ? (
-                                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
-                                    <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#22c55e', marginRight: 6 }} />
-                                    <Text style={{ color: '#22c55e', fontWeight: '600', fontSize: 12 }}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap' }}>
+                                    <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors.success, marginRight: 6 }} />
+                                    <Text style={{ color: colors.success, fontWeight: '600', fontSize: 12 }}>
                                         Connected: {connectedScaleDevice?.name || connectedScaleDevice?.address || 'Unknown Device'} ({connectedScaleDevice?.type === 'ble' ? 'BLE' : connectedScaleDevice?.type === 'classic' ? 'CLASSIC' : 'UNKNOWN'})
+                                    </Text>
+                                    <Text style={{ marginLeft: 8, color: colors.primary, fontSize: 12, fontWeight: '700' }}>
+                                        Change
                                     </Text>
                                 </View>
                             ) : (
-                                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
-                                    <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#ef4444', marginRight: 6 }} />
-                                    <Text style={{ color: '#ef4444', fontWeight: '500', fontSize: 12 }}>
-                                        No scale connected
+                                <View style={{ alignItems: 'center' }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
+                                        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors.danger, marginRight: 6 }} />
+                                        <Text style={{ color: colors.danger, fontWeight: '500', fontSize: 12 }}>
+                                            No scale connected
+                                        </Text>
+                                    </View>
+                                    <Text style={{ marginTop: 4, color: colors.primary, fontWeight: '700', fontSize: 13 }}>
+                                        Click to connect
                                     </Text>
                                 </View>
                             )}
-                        </View>
+                        </TouchableOpacity>
 
 
                         {/* BUTTONS */}
                         <View style={styles.buttonRow}>
                             <TouchableOpacity
-                                style={[styles.button, { backgroundColor: "#facc15" }]}
-                                onPress={() => setScaleModalVisible(true)}
-                            >
-                                <Text style={[styles.buttonText, { color: "#000" }]}>
-                                    {connectedScaleDevice ? "Change Scale" : "Connect Scale"}
-                                </Text>
-                            </TouchableOpacity>
-
-                            <TouchableOpacity
-                                style={styles.button}
+                                style={[styles.button, { flex: 1 }]}
                                 onPress={() => {
                                     if (!scaleWeight) {
                                         Alert.alert("No weight to lock!");
@@ -2725,56 +2675,36 @@ const MemberKilosScreen = () => {
                     </>
                 )}
 
-                {/* CREDIT LIMIT SECTION */}
+                {/* MEMBER BALANCES SECTION */}
                 {memberValue && <View style={{ marginTop: 24, alignItems: "center" }}>
-                    <Text style={{ fontSize: 16, fontWeight: "600", marginBottom: 8 }}>
-                        Member Credit Limit
-                    </Text>
+                    <MemberBalanceCard
+                        balances={memberBalances}
+                        refreshing={refreshingBalances}
+                        error={memberBalancesError}
+                        onRefresh={() => void refreshMemberBalances()}
+                        rows={[
+                            {
+                                key: "creditLimit",
+                                label: "Credit Limit",
+                                value: memberBalances?.creditLimit,
+                                unit: "KES",
+                            },
+                            {
+                                key: "milk",
+                                label: "Milk Balance (pending)",
+                                value: memberBalances?.pendingMilkKg,
+                                unit: "KG",
+                            },
+                        ]}
+                        actionLabel="Request Cashout / Loan"
+                        onActionPress={() => setIsCashoutModalVisible(true)}
+                    />
 
-                    {fetchingCredit ? (
-                        <Text>Loading...</Text>
-                    ) : memberCreditLimit !== null ? (
-                        <Text style={{ fontSize: 20, fontWeight: "bold", color: "green" }}>
-                            {memberCreditLimit.toFixed(2)} KES
-                        </Text>
-                    ) : (
-                        <Text style={{ color: "gray" }}>No data available</Text>
-                    )}
-
-                    {/* Total Milk Section */}
-                    <View style={{ marginTop: 16, alignItems: "center" }}>
-                        <Text style={{ fontSize: 16, fontWeight: "600", marginBottom: 8 }}>
-                            Total Milk
-                        </Text>
-
-                        {fetchingMemberTotals ? (
-                            <Text>Loading...</Text>
-                        ) : memberTotals !== null && memberTotals !== undefined ? (
-                            <Text style={{ fontSize: 20, fontWeight: "bold", color: "#2563eb" }}>
-                                {typeof memberTotals === 'number' ? `${memberTotals.toFixed(2)} KG` : '0.00 KG'}
-                            </Text>
-                        ) : (
-                            <Text style={{ color: "gray" }}>No data available</Text>
-                        )}
-                    </View>
-
-                    <TouchableOpacity
-                        style={{
-                            marginTop: 12,
-                            backgroundColor: "#E67E22",
-                            paddingVertical: 10,
-                            paddingHorizontal: 20,
-                            borderRadius: 8,
-                        }}
-                        onPress={() => setIsCashoutModalVisible(true)}
-                    >
-                        <Text style={{ color: "#fff", fontWeight: "bold" }}>Cashout</Text>
-                    </TouchableOpacity>
                     <TouchableOpacity
                         onPress={() => navigation.navigate("UserBalanceSummary" as never)}
                         style={{ marginTop: 10 }}
                     >
-                        <Text style={{ color: "#2563eb", fontWeight: "600", textDecorationLine: "underline" }}>
+                        <Text style={{ color: "#1E88E5", fontWeight: "600", textDecorationLine: "underline" }}>
                             Go to Summary & Balance
                         </Text>
                     </TouchableOpacity>
@@ -2782,15 +2712,14 @@ const MemberKilosScreen = () => {
             </ScrollView>
 
             {/* MODALs */}
-            {memberValue && <CashoutFormModal
+            {memberValue && <CashoutRequestModal
                 visible={isCashoutModalVisible}
                 onClose={() => setIsCashoutModalVisible(false)}
                 selectedMember={selectedMember}
                 memberId={memberValue}
-                customer_type={customer_type}
+                creditLimit={memberBalances?.creditLimit ?? null}
                 onSubmit={() => {
-                    setIsCashoutModalVisible(false);
-                    setCustomerType("member");
+                    void refreshMemberBalances();
                 }}
             />}
             <BluetoothConnectionModal
@@ -2996,21 +2925,6 @@ const styles = StyleSheet.create({
     row: { flexDirection: "row", justifyContent: "space-between", marginBottom: 12 },
     col: { flex: 1, marginHorizontal: 4 },
     contentBelowDropdowns: { zIndex: 1, elevation: 1 },
-    cashoutButton: {
-        flexDirection: "row",
-        alignItems: "center",
-        backgroundColor: "#16a34a",
-        paddingVertical: 12,
-        paddingHorizontal: 20,
-        borderRadius: 8,
-        marginTop: 10,
-    },
-    cashoutButtonText: {
-        color: "#fff",
-        fontWeight: "600",
-        fontSize: 16,
-        marginLeft: 8,
-    },
     toggleContainer: {
         flexDirection: "row",
         alignItems: "center",
@@ -3030,9 +2944,9 @@ const styles = StyleSheet.create({
     input: { borderWidth: 1, borderColor: "#ddd", padding: 8, borderRadius: 6, backgroundColor: "#fff" },
     value: { fontSize: 16, fontWeight: "600", marginTop: 8 },
     buttonRow: { flexDirection: "row", justifyContent: "space-between", marginTop: 12 },
-    button: { backgroundColor: "#2563eb", padding: 12, borderRadius: 6, minWidth: 140, alignItems: "center" },
+    button: { backgroundColor: "#1E88E5", padding: 12, borderRadius: 6, minWidth: 140, alignItems: "center" },
     buttonText: { color: "#fff", fontWeight: "600" },
-    submitButton: { backgroundColor: "#16a34a", padding: 14, borderRadius: 8, alignItems: "center", marginTop: 12 },
+    submitButton: { backgroundColor: "#1E88E5", padding: 14, borderRadius: 8, alignItems: "center", marginTop: 12 },
     submitText: { color: "#fff", fontWeight: "700" },
     entryRow: {
         flexDirection: "row",

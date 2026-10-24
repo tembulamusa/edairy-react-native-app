@@ -1,5 +1,10 @@
 import fetchCommonData from "../components/utils/fetchCommonData";
-import { REFERENCE_DATA_FETCH_LIMIT, referenceDataLimitParams } from "../utils/referenceDataFetch";
+import {
+    REFERENCE_DATA_FETCH_LIMIT,
+    referenceDataLimitParams,
+    resolveCustomerFilterId,
+    type CustomerFilterValue,
+} from "../utils/referenceDataFetch";
 import { checkConnectivity } from "./connectivity";
 import {
     getCustomers,
@@ -31,6 +36,7 @@ function directFetchOptions(logContext: string) {
         cachable: false as const,
         direct: true,
         logContext,
+        strict: true,
         params: referenceDataLimitParams(),
     };
 }
@@ -62,10 +68,14 @@ export async function loadMilkDeliveryReferenceDataFromSQLite(): Promise<MilkDel
 }
 
 export async function refreshMilkDeliveryReferenceDataFromServer(
-    logContext = "MilkDeliveryReference"
+    logContext = "MilkDeliveryReference",
+    options?: {
+        onStep?: (step: { key: string; label: string }) => void | Promise<void>;
+    }
 ): Promise<MilkDeliveryReferenceData> {
     const fetchOptions = directFetchOptions(logContext);
     await initDatabase();
+    await options?.onStep?.({ key: "customers", label: "Updating customers…" });
 
     const [customers, transporters, shifts, cans] = await Promise.all([
         fetchCommonData({ name: "customers", ...fetchOptions }),
@@ -114,12 +124,63 @@ export async function refreshMilkDeliveryReferenceDataFromServer(
     };
 }
 
-export async function syncMilkDeliveryReferenceDataFromServer(): Promise<boolean> {
-    try {
-        await refreshMilkDeliveryReferenceDataFromServer("MilkDeliveryReferenceSync");
-        return true;
-    } catch (error) {
-        console.error("[MilkDelivery] Failed to sync reference data:", error);
-        return false;
+export async function syncMilkDeliveryReferenceDataFromServer(options?: {
+    onStep?: (step: { key: string; label: string }) => void | Promise<void>;
+}): Promise<boolean> {
+    await refreshMilkDeliveryReferenceDataFromServer(
+        "MilkDeliveryReferenceSync",
+        options
+    );
+    return true;
+}
+
+export function buildMilkDeliveriesListParams(
+    fromDate: Date,
+    toDate: Date,
+    customerId: CustomerFilterValue | null | undefined
+): Record<string, string | number> {
+    const params: Record<string, string | number> = {
+        from: fromDate.toISOString().split("T")[0],
+        to: toDate.toISOString().split("T")[0],
+    };
+
+    const resolvedCustomerId = resolveCustomerFilterId(customerId);
+    if (resolvedCustomerId != null) {
+        params.customer_id = resolvedCustomerId;
     }
+
+    return params;
+}
+
+export async function fetchMilkDeliveriesList(
+    params: Record<string, string | number>,
+    logContext = "MilkDeliveriesList"
+): Promise<any[]> {
+    const data = await fetchCommonData({
+        name: "milk-deliveries",
+        cachable: false,
+        direct: true,
+        logContext,
+        params,
+    });
+
+    return ensureRecordArray(data);
+}
+
+export async function fetchCustomersForTransporter(
+    transporterId: number,
+    logContext = "CustomerMilkDelivery"
+): Promise<any[]> {
+    const data = await fetchCommonData({
+        name: "customers",
+        cachable: false,
+        direct: true,
+        logContext,
+        params: {
+            transporter_id: transporterId,
+            ...referenceDataLimitParams(),
+        },
+    });
+
+    return ensureRecordArray(data);
 }

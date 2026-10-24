@@ -187,7 +187,7 @@ const ProfileScreen: React.FC = () => {
                 0,
             suffix: 'KG',
             icon: 'local-drink',
-            color: '#0ea5e9',
+            color: '#1E88E5',
         },
         {
             title: 'Wallet Balance',
@@ -208,7 +208,7 @@ const ProfileScreen: React.FC = () => {
     if (loading) {
         return (
             <View style={styles.loadingContainer}>
-                <ActivityIndicator size="large" color="#16a34a" />
+                <ActivityIndicator size="large" color="#1E88E5" />
                 <Text style={styles.loadingText}>Loading profile...</Text>
             </View>
         );
@@ -270,7 +270,7 @@ const ProfileScreen: React.FC = () => {
                                 index === basicDetails.length - 1 && styles.detailRowLast
                             ]}
                         >
-                            <Icon name={detail.icon} size={20} color="#16a34a" style={{ marginRight: 12 }} />
+                            <Icon name={detail.icon} size={20} color="#1E88E5" style={{ marginRight: 12 }} />
                             <View style={{ flex: 1 }}>
                                 <Text style={styles.detailLabel}>{detail.label}</Text>
                                 <Text style={styles.detailValue}>{detail.value}</Text>
@@ -292,7 +292,7 @@ const ProfileScreen: React.FC = () => {
                                 index === contactDetails.length - 1 && styles.detailRowLast
                             ]}
                         >
-                            <Icon name={detail.icon} size={20} color="#16a34a" style={{ marginRight: 12 }} />
+                            <Icon name={detail.icon} size={20} color="#1E88E5" style={{ marginRight: 12 }} />
                             <View style={{ flex: 1 }}>
                                 <Text style={styles.detailLabel}>{detail.label}</Text>
                                 <Text style={styles.detailValue}>{detail.value}</Text>
@@ -314,7 +314,7 @@ const ProfileScreen: React.FC = () => {
                                 index === locationDetails.length - 1 && styles.detailRowLast
                             ]}
                         >
-                            <Icon name={detail.icon} size={20} color="#16a34a" style={{ marginRight: 12 }} />
+                            <Icon name={detail.icon} size={20} color="#1E88E5" style={{ marginRight: 12 }} />
                             <View style={{ flex: 1 }}>
                                 <Text style={styles.detailLabel}>{detail.label}</Text>
                                 <Text style={styles.detailValue}>{detail.value}</Text>
@@ -336,7 +336,7 @@ const ProfileScreen: React.FC = () => {
                                 index === membershipDetails.length - 1 && styles.detailRowLast
                             ]}
                         >
-                            <Icon name={detail.icon} size={20} color="#16a34a" style={{ marginRight: 12 }} />
+                            <Icon name={detail.icon} size={20} color="#1E88E5" style={{ marginRight: 12 }} />
                             <View style={{ flex: 1 }}>
                                 <Text style={styles.detailLabel}>{detail.label}</Text>
                                 <Text style={styles.detailValue}>{detail.value}</Text>
@@ -354,7 +354,7 @@ const ProfileScreen: React.FC = () => {
                         activeOpacity={0.7}
                         onPress={() => navigation.navigate('Members' as never, { screen: 'MemberKilos' } as never)}
                     >
-                        <Icon name="list" size={22} color="#16a34a" />
+                        <Icon name="list" size={22} color="#1E88E5" />
                         <Text style={styles.actionText}>Member Kilos</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
@@ -362,7 +362,7 @@ const ProfileScreen: React.FC = () => {
                         activeOpacity={0.7}
                         onPress={() => navigation.navigate('Members' as never, { screen: 'MemberCashout' } as never)}
                     >
-                        <Icon name="attach-money" size={22} color="#16a34a" />
+                        <Icon name="attach-money" size={22} color="#1E88E5" />
                         <Text style={styles.actionText}>Cashouts</Text>
                     </TouchableOpacity>
                 </View>
@@ -372,7 +372,7 @@ const ProfileScreen: React.FC = () => {
                         activeOpacity={0.7}
                         onPress={() => navigation.navigate('Members' as never, { screen: 'UserBalanceSummary' } as never)}
                     >
-                        <Icon name="analytics" size={22} color="#16a34a" />
+                        <Icon name="analytics" size={22} color="#1E88E5" />
                         <Text style={styles.actionText}>Balance Summary</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
@@ -380,7 +380,7 @@ const ProfileScreen: React.FC = () => {
                         activeOpacity={0.7}
                         onPress={() => navigation.navigate('Members' as never, { screen: 'ShiftSummaryReport' } as never)}
                     >
-                        <Icon name="bar-chart" size={22} color="#16a34a" />
+                        <Icon name="bar-chart" size={22} color="#1E88E5" />
                         <Text style={styles.actionText}>Shift Summary</Text>
                     </TouchableOpacity>
                 </View>
@@ -392,7 +392,7 @@ const ProfileScreen: React.FC = () => {
                     <View style={styles.detailCard}>
                         {summary.recent_activity.map((item: any, index: number) => (
                             <View key={index} style={styles.activityRow}>
-                                <Icon name="timeline" size={20} color="#0ea5e9" style={{ marginRight: 12 }} />
+                                <Icon name="timeline" size={20} color="#1E88E5" style={{ marginRight: 12 }} />
                                 <View style={{ flex: 1 }}>
                                     <Text style={styles.activityTitle}>{item.title || 'Activity'}</Text>
                                     <Text style={styles.activitySubtitle}>
@@ -457,7 +457,7 @@ const styles = StyleSheet.create({
         width: 72,
         height: 72,
         borderRadius: 36,
-        backgroundColor: '#16a34a',
+        backgroundColor: '#1E88E5',
         justifyContent: 'center',
         alignItems: 'center',
         marginBottom: 12,
@@ -491,12 +491,12 @@ const styles = StyleSheet.create({
     statsGrid: {
         flexDirection: 'row',
         flexWrap: 'wrap',
-        justifyContent: 'space-between',
+        justifyContent: 'flex-start',
         gap: 12,
     },
     statCard: {
-        flex: 1,
-        minWidth: '30%',
+        width: '30%',
+        flexGrow: 1,
         borderRadius: 16,
         padding: 16,
         justifyContent: 'center',

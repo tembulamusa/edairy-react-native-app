@@ -5,7 +5,6 @@ import {
     TouchableOpacity,
     StyleSheet,
     ScrollView,
-    Alert,
     ActivityIndicator,
 } from "react-native";
 import DropDownPicker from "react-native-dropdown-picker";
@@ -13,8 +12,10 @@ import Icon from "react-native-vector-icons/MaterialIcons";
 import { globalStyles, getDropdownPickerModalProps } from "../../styles";
 import { renderDropdownItem } from "../../assets/styles/all";
 import { resolveDropDownPickerValue, toMemberTypeDropdownItems } from "../../utils/dropdownItems";
+import { showRegistrationErrorAlert } from "../../utils/registrationAlert";
 import { fetchMemberTypes } from "../../utils/memberType";
 import type { MemberTypeSelection } from "../../types/memberRegistration";
+import { colors, radii } from "../../theme/designTokens";
 
 interface MemberTypeStepProps {
     onNext: (selection: MemberTypeSelection) => void;
@@ -39,7 +40,7 @@ const MemberTypeStep: React.FC<MemberTypeStepProps> = ({ onNext, initialData }) 
                 setMemberTypeItems(items);
 
                 if (items.length === 0) {
-                    Alert.alert("No Member Types", "No member types were returned from the server.");
+                    showRegistrationErrorAlert("No Member Types", "No member types were returned from the server.");
                     return;
                 }
 
@@ -47,7 +48,7 @@ const MemberTypeStep: React.FC<MemberTypeStepProps> = ({ onNext, initialData }) 
                     setMemberTypeValue(null);
                 }
             } catch {
-                Alert.alert("Error", "Failed to load member types.");
+                showRegistrationErrorAlert("Error", "Failed to load member types.");
             } finally {
                 setLoading(false);
             }
@@ -57,13 +58,13 @@ const MemberTypeStep: React.FC<MemberTypeStepProps> = ({ onNext, initialData }) 
 
     const handleNext = () => {
         if (!memberTypeValue) {
-            Alert.alert("Member Type Required", "Please select a member type to continue.");
+            showRegistrationErrorAlert("Member Type Required", "Please select a member type to continue.");
             return;
         }
 
         const selected = memberTypeItems.find((item) => item.value === memberTypeValue);
         if (!selected) {
-            Alert.alert("Member Type Required", "Please select a valid member type.");
+            showRegistrationErrorAlert("Member Type Required", "Please select a valid member type.");
             return;
         }
 
@@ -75,14 +76,16 @@ const MemberTypeStep: React.FC<MemberTypeStepProps> = ({ onNext, initialData }) 
 
     return (
         <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-            <Text style={globalStyles.pageTitle}>Member Registration</Text>
-            <Text style={globalStyles.pageSubTitle}>Select Member Type</Text>
+            <View style={styles.sectionHeader}>
+                <View style={styles.sectionAccent} />
+                <Text style={styles.sectionTitle}>Select Member Type</Text>
+            </View>
             <Text style={styles.hint}>
                 Choose the type of member you are registering, then continue to enter their details.
             </Text>
 
             {loading ? (
-                <ActivityIndicator size="large" color="#009688" style={{ marginTop: 24 }} />
+                <ActivityIndicator size="large" color={colors.primary} style={{ marginTop: 24 }} />
             ) : (
                 <View style={styles.dropdownCol}>
                     <Text style={globalStyles.label}>
@@ -119,11 +122,11 @@ const MemberTypeStep: React.FC<MemberTypeStepProps> = ({ onNext, initialData }) 
             )}
 
             <TouchableOpacity
-                style={[globalStyles.nextButton, (loading || memberTypeItems.length === 0) && styles.disabledButton]}
+                style={[styles.nextButton, (loading || memberTypeItems.length === 0) && styles.disabledButton]}
                 onPress={handleNext}
                 disabled={loading || memberTypeItems.length === 0}
             >
-                <Text style={globalStyles.nextButtonText}>Next</Text>
+                <Text style={styles.nextButtonText}>Next</Text>
                 <Icon name="arrow-forward" size={16} color="#fff" />
             </TouchableOpacity>
         </ScrollView>
@@ -132,11 +135,29 @@ const MemberTypeStep: React.FC<MemberTypeStepProps> = ({ onNext, initialData }) 
 
 const styles = StyleSheet.create({
     container: {
-        padding: 20,
+        paddingHorizontal: 20,
+        paddingTop: 8,
         paddingBottom: 100,
     },
+    sectionHeader: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        marginBottom: 8,
+    },
+    sectionAccent: {
+        width: 4,
+        height: 20,
+        borderRadius: 2,
+        backgroundColor: colors.primary,
+    },
+    sectionTitle: {
+        fontSize: 16,
+        fontWeight: "700",
+        color: colors.textPrimary,
+    },
     hint: {
-        color: "#6b7280",
+        color: colors.textSecondary,
         fontSize: 14,
         lineHeight: 20,
         marginBottom: 20,
@@ -147,10 +168,27 @@ const styles = StyleSheet.create({
         marginBottom: 24,
     },
     required: {
-        color: "#ef4444",
+        color: colors.danger,
+    },
+    nextButton: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: colors.primary,
+        borderRadius: radii.xl,
+        paddingVertical: 12,
+        paddingHorizontal: 18,
+        marginTop: 20,
+        alignSelf: "flex-end",
+    },
+    nextButtonText: {
+        color: colors.textOnPrimary,
+        fontSize: 14,
+        fontWeight: "600",
+        marginRight: 6,
     },
     disabledButton: {
-        opacity: 0.6,
+        opacity: 0.55,
     },
 });
 

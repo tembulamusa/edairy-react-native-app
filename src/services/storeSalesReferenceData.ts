@@ -34,6 +34,7 @@ function directFetchOptions(logContext: string) {
         cachable: false as const,
         direct: true,
         logContext,
+        strict: true,
         params: referenceDataLimitParams(),
     };
 }
@@ -43,6 +44,7 @@ function globalDataFetchOptions(logContext: string) {
     return {
         cachable: false as const,
         logContext,
+        // Optional lookups — missing models should not fail the whole sync.
         params: referenceDataLimitParams(),
     };
 }
@@ -78,6 +80,7 @@ export async function loadStoreSalesReferenceDataFromSQLite(): Promise<StoreSale
 
 type RefreshOptions = {
     logContext?: string;
+    onStep?: (step: { key: string; label: string }) => void | Promise<void>;
 };
 
 export async function getLoggedInUserId(): Promise<number | null> {
@@ -112,6 +115,7 @@ export async function fetchUserAssignedStores(
         direct: true,
         cachable: false,
         logContext,
+        strict: true,
         params: {
             page: 1,
             limit: REFERENCE_DATA_FETCH_LIMIT,
@@ -161,10 +165,12 @@ export async function refreshStoreSalesReferenceDataFromServer(
     options: RefreshOptions = {}
 ): Promise<StoreSalesReferenceData> {
     const logContext = options.logContext ?? "StoreSalesReference";
+    const onStep = options.onStep;
     const directOptions = directFetchOptions(logContext);
     const globalOptions = globalDataFetchOptions(logContext);
 
     await initDatabase();
+    await onStep?.({ key: "stores", label: "Updating stores…" });
 
     const [
         members,

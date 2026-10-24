@@ -3,6 +3,7 @@ import { View, Text, Image, StyleSheet, TouchableOpacity, Platform, PermissionsA
 import { launchCamera, launchImageLibrary, Asset } from "react-native-image-picker";
 import { globalStyles } from "../../styles";
 import { compressImageForID } from "../utils/imageCompression";
+import { colors } from "../../theme/designTokens";
 
 interface Props {
     onPrevious: () => void;
@@ -135,7 +136,7 @@ const IdBackCapture: React.FC<Props> = ({ onPrevious, onNext, initialImage }) =>
             <View style={globalStyles.previewBox}>
                 {isCompressing ? (
                     <View style={styles.compressionContainer}>
-                        <ActivityIndicator size="large" color="#009688" />
+                        <ActivityIndicator size="large" color={colors.primary} />
                         <Text style={styles.compressionText}>Compressing image...</Text>
                     </View>
                 ) : image ? (
@@ -166,7 +167,7 @@ const IdBackCapture: React.FC<Props> = ({ onPrevious, onNext, initialImage }) =>
             {/* Navigation buttons */}
             <View style={globalStyles.navRow}>
                 <TouchableOpacity style={globalStyles.navButtonOutline} onPress={onPrevious}>
-                    <Text style={[globalStyles.navButtonText, { color: "#009688" }]}>← Previous</Text>
+                    <Text style={globalStyles.navButtonTextOutline}>← Previous</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
@@ -188,12 +189,12 @@ const styles = StyleSheet.create({
     },
     compressionText: {
         marginTop: 10,
-        color: "#009688",
+        color: colors.primary,
         fontSize: 14,
         fontWeight: "500",
     },
     disabledButton: {
-        opacity: 0.6,
+        opacity: 0.55,
     },
 });
 

@@ -171,7 +171,7 @@ const MembersListScreen: React.FC = () => {
     if (loading) {
         return (
             <View style={styles.center}>
-                <ActivityIndicator size="large" color="#0f766e" />
+                <ActivityIndicator size="large" color="#1E88E5" />
                 <Text style={{ marginTop: 8, color: "#666" }}>Loading members...</Text>
             </View>
         );
@@ -209,9 +209,9 @@ const styles = StyleSheet.create({
         alignItems: "center",
         marginBottom: 16,
     },
-    header: { fontSize: 22, fontWeight: "700", color: "#0f766e" },
+    header: { fontSize: 22, fontWeight: "700", color: "#1E88E5" },
     addButton: {
-        backgroundColor: "#0f766e",
+        backgroundColor: "#1E88E5",
         paddingHorizontal: 14,
         paddingVertical: 8,
         borderRadius: 20,

@@ -72,24 +72,30 @@ const CustomAlert: React.FC<CustomAlertProps> = ({
         switch (type) {
             case "success":
                 return {
-                    iconColor: "#22C55E", // Green
-                    titleColor: "#16A34A", // Darker green
-                    messageColor: "#15803D", // Even darker green
-                    buttonColor: "#22C55E", // Green
+                    iconColor: "#22C55E",
+                    titleColor: "#16A34A",
+                    messageColor: "#15803D",
+                    buttonColor: "#22C55E",
+                    boxBackground: "#F0FDF4",
+                    boxBorder: "#BBF7D0",
                 };
             case "error":
                 return {
-                    iconColor: "#EF4444", // Red
-                    titleColor: "#DC2626", // Darker red
-                    messageColor: "#B91C1C", // Even darker red
-                    buttonColor: "#EF4444", // Red
+                    iconColor: "#DC2626",
+                    titleColor: "#991B1B",
+                    messageColor: "#7F1D1D",
+                    buttonColor: "#DC2626",
+                    boxBackground: "#FEF2F2",
+                    boxBorder: "#FECACA",
                 };
             default:
                 return {
-                    iconColor: "#009688", // Teal (default)
-                    titleColor: "#111", // Black
-                    messageColor: "#555", // Gray
-                    buttonColor: "#009688", // Teal
+                    iconColor: "#1E88E5",
+                    titleColor: "#111",
+                    messageColor: "#555",
+                    buttonColor: "#1E88E5",
+                    boxBackground: "#fff",
+                    boxBorder: "#E5E7EB",
                 };
         }
     };
@@ -110,10 +116,19 @@ const CustomAlert: React.FC<CustomAlertProps> = ({
                         <Animated.View
                             style={[
                                 styles.alertBox,
-                                { opacity: opacityAnim, transform: [{ scale: scaleAnim }] },
+                                {
+                                    opacity: opacityAnim,
+                                    transform: [{ scale: scaleAnim }],
+                                    backgroundColor: colors.boxBackground,
+                                    borderColor: colors.boxBorder,
+                                },
                             ]}
                         >
-                            <Icon name={icon} size={40} color={colors.iconColor} />
+                            <Icon
+                                name={type === "error" ? "error-outline" : icon}
+                                size={40}
+                                color={colors.iconColor}
+                            />
                             <Text style={[styles.title, { color: colors.titleColor }]}>{title}</Text>
                             <Text style={[styles.message, { color: colors.messageColor }]}>{message}</Text>
 
@@ -161,6 +176,8 @@ const styles = StyleSheet.create({
         width: "80%",
         backgroundColor: "#fff",
         borderRadius: 16,
+        borderWidth: 1,
+        borderColor: "#E5E7EB",
         padding: 20,
         alignItems: "center",
         elevation: 6,

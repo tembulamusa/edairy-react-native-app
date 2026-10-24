@@ -8,6 +8,7 @@ import {
     FlatList,
 } from "react-native";
 import useBluetoothClassic from "../../hooks/useBluetoothService";
+import { getDairyName, DEFAULT_DAIRY_NAME } from "../../utils/userPreferences";
 
 type DynamicPrinterProps = {
     data: any; // the object containing your dynamic print data
@@ -24,6 +25,11 @@ export default function ReceiptPrinter({ data }: DynamicPrinterProps) {
     } = useBluetoothClassic({ deviceType: 'printer' });
 
     const [printing, setPrinting] = useState(false);
+    const [dairyName, setDairyName] = useState(DEFAULT_DAIRY_NAME);
+
+    useEffect(() => {
+        void getDairyName().then(setDairyName);
+    }, []);
 
     useEffect(() => {
         // Automatically scan when the component mounts
@@ -34,7 +40,7 @@ export default function ReceiptPrinter({ data }: DynamicPrinterProps) {
         if (data.type === 'shift_summary') {
             // Shift Summary Report Format
             const lines = [
-                { text: "E-DAIRY SHIFT SUMMARY", bold: true, center: true },
+                { text: `${dairyName.toUpperCase()} SHIFT SUMMARY`, bold: true, center: true },
                 "--------------------------------",
                 `Period: ${data.from_date} to ${data.to_date}`,
                 `Transporter: ${data.transporter}`,
@@ -62,7 +68,7 @@ export default function ReceiptPrinter({ data }: DynamicPrinterProps) {
         } else {
             // Original individual receipt format
             return [
-                { text: "E-DAIRY RECEIPT", bold: true, center: true },
+                { text: `${dairyName.toUpperCase()} RECEIPT`, bold: true, center: true },
                 "--------------------------------",
                 `Date: ${new Date(data.created_at).toLocaleString()}`,
                 `Farmer: ${data.member_name}`,
@@ -107,7 +113,7 @@ export default function ReceiptPrinter({ data }: DynamicPrinterProps) {
                     <TouchableOpacity
                         onPress={scanForDevices}
                         style={{
-                            backgroundColor: "#2563eb",
+                            backgroundColor: "#1E88E5",
                             padding: 12,
                             borderRadius: 8,
                             marginBottom: 10,
@@ -118,7 +124,7 @@ export default function ReceiptPrinter({ data }: DynamicPrinterProps) {
                         </Text>
                     </TouchableOpacity>
 
-                    {isScanning && <ActivityIndicator size="small" color="#2563eb" />}
+                    {isScanning && <ActivityIndicator size="small" color="#1E88E5" />}
 
                     <FlatList
                         data={devices}

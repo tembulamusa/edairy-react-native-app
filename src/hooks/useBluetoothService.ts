@@ -5,8 +5,8 @@ import {
     attemptInnerPrinterAutoConnect,
 } from "../utils/innerPrinter";
 import {
+    ensureAndroidBleReadyForScale,
     ensureClassicBluetoothEnabled,
-    requestAndroidBluetoothPermissions,
 } from "../utils/bluetoothPermissions";
 import { isAppInForeground, subscribeAppState } from "../utils/appLifecycle";
 import { Device as BLEDevice, Characteristic, State as BleState } from "react-native-ble-plx";
@@ -146,6 +146,7 @@ export default function useBluetoothService({
     });
 
     connectedDeviceRef.current = connectedDevice;
+    const connectedDeviceState = connectedDevice;
 
     useEffect(() => {
         emitRef.current = {
@@ -330,9 +331,9 @@ export default function useBluetoothService({
         };
     }, [stopBLEScan, cleanupBLE, cleanupClassic]);
 
-    // 🔒 Request permissions for BLE / Classic Bluetooth
+    // 🔒 Request permissions + ensure Location is on for BLE (Android 12–14)
     const requestBLEPermissions = useCallback(async (): Promise<boolean> => {
-        return requestAndroidBluetoothPermissions();
+        return ensureAndroidBleReadyForScale();
     }, []);
 
     // 🔍 Scan for Classic Bluetooth devices (SEPARATE FUNCTION)
@@ -849,6 +850,7 @@ export default function useBluetoothService({
                 classicDevice,
             };
 
+            connectedDeviceRef.current = unifiedDevice;
             setConnectedDevice(unifiedDevice);
             setConnectionFailed(false);
             manualDisconnectRef.current = false;
@@ -1105,6 +1107,7 @@ export default function useBluetoothService({
                 bleDevice: d,
                 serviceUUIDs: d.serviceUUIDs || undefined,
             };
+            connectedDeviceRef.current = unifiedDevice;
             setConnectedDevice(unifiedDevice);
             setIsConnecting(false);
             manualDisconnectRef.current = false;
@@ -1256,7 +1259,8 @@ export default function useBluetoothService({
                     isWritableWithResponse: writeCharacteristic.isWritableWithResponse,
                     isWritableWithoutResponse: writeCharacteristic.isWritableWithoutResponse
                 };
-                setConnectedDevice(unifiedDevice);
+                connectedDeviceRef.current = unifiedDevice;
+            setConnectedDevice(unifiedDevice);
                 setIsConnecting(false);
                 console.log('[BLE] CONNECT STEP 5: ✓✓✓ BLE PRINTER CONNECTED SUCCESSFULLY!');
                 console.log('[BLE] CONNECT STEP 5: Write characteristic stored:', {
@@ -1908,8 +1912,8 @@ export default function useBluetoothService({
 
     // 🧾 Printer helpers (Classic only for now)
     async function printText(text: string) {
-        // Capture current device reference to avoid stale closures
-        const currentDevice = connectedDevice;
+        // Use the live device: a printer connected moments ago may not be in this render's state yet.
+        const currentDevice = connectedDeviceRef.current || connectedDevice;
 
         if (deviceType !== "printer" || !currentDevice) {
             console.warn("[PRINT] Print text only supported for connected printers");
@@ -2057,6 +2061,7 @@ export default function useBluetoothService({
     }
 
     async function printRaw(bytes: Uint8Array | number[]) {
+        const connectedDevice = connectedDeviceRef.current || connectedDeviceState;
         if (deviceType !== "printer" || !connectedDevice) {
             console.warn("[PRINT] Print raw only supported for connected printers");
             return;
@@ -2139,7 +2144,7 @@ export default function useBluetoothService({
                 // Mark as run
                 autoConnectHasRunRef.current = true;
 
-                const hasPermission = await requestAndroidBluetoothPermissions();
+                const hasPermission = await ensureAndroidBleReadyForScale();
                 if (!hasPermission) {
                     console.log("[UNIFIED] AUTO-CONNECT: Bluetooth permissions not granted");
                     return;
@@ -2230,7 +2235,7 @@ export default function useBluetoothService({
 
         return attemptInnerPrinterAutoConnect({
             connectClassicDevice,
-            getConnectedDevice: () => connectedDevice,
+            getConnectedDevice: () => connectedDeviceRef.current || connectedDevice,
             isConnecting: () => isConnecting,
             logPrefix: "[INNER-PRINTER]",
         });

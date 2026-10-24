@@ -16,6 +16,7 @@ import { globalStyles } from "../../styles";
 import { compressImageForID } from "../utils/imageCompression";
 import { sanitizeImageAsset } from "../../utils/reactNativeFormData";
 import type { MemberPhotoUploads } from "../../types/memberRegistration";
+import { colors, radii } from "../../theme/designTokens";
 
 type PhotoKey = keyof MemberPhotoUploads;
 
@@ -87,24 +88,18 @@ const MemberPhotosForm: React.FC<MemberPhotosFormProps> = ({
         }
     };
 
+    // All photos are optional: Next works with any of them missing.
     const handleNext = () => {
-        if (isIndividual) {
-            if (!photos.id_front_photo || !photos.id_back_photo || !photos.passport_photo) {
-                Alert.alert("Missing Photos", "Please capture ID front, ID back, and passport photo.");
-                return;
-            }
-        }
-
         onNext({
-            id_front_photo: isIndividual ? photos.id_front_photo : null,
-            id_back_photo: isIndividual ? photos.id_back_photo : null,
+            id_front_photo: photos.id_front_photo,
+            id_back_photo: photos.id_back_photo,
             passport_photo: photos.passport_photo,
         });
     };
 
-    const photoKeys = (isIndividual
-        ? (Object.keys(PHOTO_LABELS) as PhotoKey[])
-        : (["passport_photo"] as PhotoKey[]));
+    const removePhoto = (key: PhotoKey) => setPhotos((prev) => ({ ...prev, [key]: null }));
+
+    const photoKeys = Object.keys(PHOTO_LABELS) as PhotoKey[];
 
     const renderPhotoSlot = (key: PhotoKey) => {
         const asset = photos[key];
@@ -112,10 +107,15 @@ const MemberPhotosForm: React.FC<MemberPhotosFormProps> = ({
 
         return (
             <View key={key} style={styles.photoCard}>
-                <Text style={styles.photoTitle}>{PHOTO_LABELS[key]}</Text>
+                <Text style={styles.photoTitle}>
+                    {key === "passport_photo" || isIndividual
+                        ? PHOTO_LABELS[key]
+                        : `${PHOTO_LABELS[key]} (contact person)`}{" "}
+                    <Text style={styles.optional}>· optional</Text>
+                </Text>
                 <View style={styles.previewBox}>
                     {isCompressing ? (
-                        <ActivityIndicator size="large" color="#009688" />
+                        <ActivityIndicator size="large" color={colors.primary} />
                     ) : asset?.uri ? (
                         <Image source={{ uri: asset.uri }} style={styles.image} />
                     ) : (
@@ -137,6 +137,15 @@ const MemberPhotosForm: React.FC<MemberPhotosFormProps> = ({
                     >
                         <Text style={styles.actionButtonText}>Gallery</Text>
                     </TouchableOpacity>
+                    {asset?.uri ? (
+                        <TouchableOpacity
+                            style={[styles.actionButton, styles.removeButton]}
+                            onPress={() => removePhoto(key)}
+                            disabled={!!compressingKey}
+                        >
+                            <Text style={styles.removeButtonText}>Remove</Text>
+                        </TouchableOpacity>
+                    ) : null}
                 </View>
             </View>
         );
@@ -146,14 +155,14 @@ const MemberPhotosForm: React.FC<MemberPhotosFormProps> = ({
         <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
             <Text style={globalStyles.pageTitle}>Member Registration</Text>
             <Text style={globalStyles.pageSubTitle}>
-                {isIndividual ? "ID & Passport Photos" : "Photo (Optional)"}
+                ID & Passport Photos (Optional)
             </Text>
 
             {photoKeys.map(renderPhotoSlot)}
 
             <View style={globalStyles.navRow}>
                 <TouchableOpacity style={globalStyles.navButtonOutline} onPress={onPrevious}>
-                    <Text style={[globalStyles.navButtonText, { color: "#009688" }]}>← Previous</Text>
+                    <Text style={globalStyles.navButtonTextOutline}>← Previous</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={globalStyles.navButtonFilled} onPress={handleNext}>
                     <Text style={globalStyles.navButtonText}>Next →</Text>
@@ -203,14 +212,28 @@ const styles = StyleSheet.create({
     },
     actionButton: {
         flex: 1,
-        backgroundColor: "#009688",
+        backgroundColor: colors.primary,
         paddingVertical: 10,
-        borderRadius: 20,
+        borderRadius: radii.xl,
         alignItems: "center",
     },
     actionButtonText: {
-        color: "#fff",
+        color: colors.textOnPrimary,
         fontWeight: "600",
+    },
+    removeButton: {
+        backgroundColor: "#fff",
+        borderWidth: 1,
+        borderColor: "#dc2626",
+    },
+    removeButtonText: {
+        color: "#dc2626",
+        fontWeight: "600",
+    },
+    optional: {
+        fontSize: 12,
+        fontWeight: "400",
+        color: "#6b7280",
     },
 });
 

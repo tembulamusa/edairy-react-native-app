@@ -5,6 +5,7 @@ import {
     BluetoothManager,
     BluetoothEscposPrinter,
 } from "react-native-bluetooth-escpos-printer";
+import { getDairyName, DEFAULT_DAIRY_NAME } from "../../utils/userPreferences";
 
 export default function Printer() {
     const [devices, setDevices] = useState<any[]>([]);
@@ -16,6 +17,11 @@ export default function Printer() {
     const [autoConnectAttempted, setAutoConnectAttempted] = useState(false);
     const [isInnerPrinterConnected, setIsInnerPrinterConnected] = useState(false);
     const [otherPrinters, setOtherPrinters] = useState<any[]>([]);
+    const [dairyName, setDairyName] = useState(DEFAULT_DAIRY_NAME);
+
+    useEffect(() => {
+        void getDairyName().then(setDairyName);
+    }, []);
 
     useEffect(() => {
         const initializePrinter = async () => {
@@ -93,7 +99,7 @@ export default function Printer() {
 
     // Example transaction
     const exampleTransaction = React.useMemo(() => ({
-        company: "E-DAIRY LIMITED",
+        company: dairyName,
         memberName: "Moses Tembula",
         receiptTitle: "Milk Collection", // 2-word dynamic title
         total: "20 kgs",
@@ -104,7 +110,7 @@ export default function Printer() {
             { description: "Can 002", quantity: "30.25 KG", price: "350.00" },
             { description: "Can 003", quantity: "28.75 KG", price: "350.00" },
         ],
-    }), []);
+    }), [dairyName]);
 
     // Check if device is a printer based on name/address
     function isPrinterDevice(device) {

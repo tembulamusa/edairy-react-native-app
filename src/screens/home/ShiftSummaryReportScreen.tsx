@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
     View,
     Text,
@@ -14,19 +15,43 @@ import {
 import DateTimePicker from '@react-native-community/datetimepicker';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import DropDownPicker from 'react-native-dropdown-picker';
-import fetchCommonData from '../../components/utils/fetchCommonData';
 import useBluetoothService from '../../hooks/useBluetoothService';
 import BluetoothConnectionModal from '../../components/modals/BluetoothConnectionModal';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { buildReceiptCompanyHeaderBlock } from '../../utils/receiptHeader';
+import { getDairyName, DEFAULT_DAIRY_NAME } from '../../utils/userPreferences';
+import { toTransporterDropdownItems } from '../../utils/transporter';
+import { ROUTE_FILTER_ALL, toRouteFilterDropdownItems } from '../../utils/route';
+import {
+    SHIFT_FILTER_ALL,
+    toShiftFilterDropdownItems,
+    resolveDropDownPickerValue,
+} from '../../utils/dropdownItems';
+import {
+    loadTransporterSummaryReferenceDataFromSQLite,
+    hasTransporterSummaryReferenceData,
+    buildTransporterShiftSummaryParams,
+    fetchTransporterShiftSummary,
+} from '../../services/transporterSummaryReferenceData';
+import { CORE_DATA_SETTINGS_MESSAGE } from '../../services/coreData';
+import { checkConnectivity } from '../../services/connectivity';
+import ReferenceDataMissingBanner from '../../components/ReferenceDataMissingBanner';
+
+function getStartOfCurrentMonth(): Date {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+}
 
 const ShiftSummaryReportScreen = () => {
-    const [fromDate, setFromDate] = useState(new Date());
-    const [toDate, setToDate] = useState(new Date());
+    const [fromDate, setFromDate] = useState(getStartOfCurrentMonth);
+    const [toDate, setToDate] = useState(() => new Date());
     const [showFromPicker, setShowFromPicker] = useState(false);
     const [showToPicker, setShowToPicker] = useState(false);
     const [commonData, setCommonData] = useState<any>({});
     const [userSummary, setUserSummary] = useState<any[]>([]);
     const [loading, setLoading] = useState(false);
+    const [dairyName, setDairyName] = useState(DEFAULT_DAIRY_NAME);
+    const [referenceDataMissing, setReferenceDataMissing] = useState(false);
     const [printerModalVisible, setPrinterModalVisible] = useState(false);
     const [isPrinting, setIsPrinting] = useState(false);
 
@@ -56,6 +81,10 @@ const ShiftSummaryReportScreen = () => {
         };
     }, []);
 
+    useEffect(() => {
+        void getDairyName().then(setDairyName);
+    }, []);
+
     // Transporter state
     const [transporterOpen, setTransporterOpen] = useState(false);
     const [transporterValue, setTransporterValue] = useState<number | null>(null);
@@ -63,55 +92,42 @@ const ShiftSummaryReportScreen = () => {
 
     // Shift filter state
     const [shiftOpen, setShiftOpen] = useState(false);
-    const [shiftValue, setShiftValue] = useState<string | number>('all');
+    const [shiftValue, setShiftValue] = useState<string | number>(SHIFT_FILTER_ALL);
     const [shiftItems, setShiftItems] = useState<any[]>([]);
 
     // Route filter state
     const [routeOpen, setRouteOpen] = useState(false);
-    const [routeValue, setRouteValue] = useState<number | null>(null);
+    const [routeValue, setRouteValue] = useState<string | number>(ROUTE_FILTER_ALL);
     const [routeItems, setRouteItems] = useState<any[]>([]);
 
-    useEffect(() => {
-        const loadCommonData = async () => {
-            try {
-                const [transporters, routes, shifts] = await Promise.all([
-                    fetchCommonData({ name: 'transporters' }),
-                    fetchCommonData({ name: 'routes' }),
-                    fetchCommonData({ name: 'shifts' }),
-                ]);
+    const loadReferenceData = useCallback(async () => {
+        try {
+            const referenceData = await loadTransporterSummaryReferenceDataFromSQLite();
 
-                const allData = { transporters, routes, shifts };
-                setCommonData(allData);
-
-                setTransporterItems(
-                    (transporters || []).map((t: any) => ({
-                        label: t.full_names || 'Unnamed Transporter',
-                        value: t.id,
-                    }))
-                );
-
-                setRouteItems([
-                    { label: 'All', value: null },
-                    ...(routes || []).map((r: any) => ({
-                        label: `${r.route_name || r.name || 'Unnamed Route'}${r.route_code ? ` (${r.route_code})` : ''}`,
-                        value: r.id,
-                    }))
-                ]);
-
-                setShiftItems([
-                    { label: 'All', value: 'all' },
-                    ...(shifts || []).map((s: any) => ({
-                        label: s.name || 'Unnamed Shift',
-                        value: s.id,
-                    }))
-                ]);
-            } catch (error: any) {
-                Alert.alert('Error', `Failed to load common data: ${error.message || error}`);
+            if (!hasTransporterSummaryReferenceData(referenceData)) {
+                setReferenceDataMissing(true);
+                return;
             }
-        };
 
-        loadCommonData();
+            setReferenceDataMissing(false);
+            setCommonData(referenceData);
+            setTransporterItems(toTransporterDropdownItems(referenceData.transporters));
+            setRouteItems(toRouteFilterDropdownItems(referenceData.routes));
+            setShiftItems(toShiftFilterDropdownItems(referenceData.shifts));
+        } catch (error: any) {
+            Alert.alert('Error', `Failed to load reference data: ${error.message || error}`);
+        }
     }, []);
+
+    useEffect(() => {
+        loadReferenceData();
+    }, [loadReferenceData]);
+
+    useFocusEffect(
+        useCallback(() => {
+            loadReferenceData();
+        }, [loadReferenceData])
+    );
 
     const onChangeFromDate = (event: any, selectedDate?: Date) => {
         setShowFromPicker(false);
@@ -131,48 +147,65 @@ const ShiftSummaryReportScreen = () => {
     };
 
     useEffect(() => {
+        let cancelled = false;
+
         const loadReport = async () => {
-            if (transporterValue) {
-                try {
+            if (!transporterValue) {
+                if (!cancelled && isMountedRef.current) {
+                    setUserSummary([]);
+                }
+                return;
+            }
+
+            try {
+                if (!cancelled && isMountedRef.current) {
                     setUserSummary([]);
                     setLoading(true);
-                    const today = new Date();
-                    const created_at_gte = fromDate ? fromDate.toISOString().split("T")[0] : today.toISOString().split("T")[0];
-                    const created_at_lte = toDate ? toDate.toISOString().split("T")[0] : today.toISOString().split("T")[0];
+                }
 
-                    const filters: any = {
-                        created_at_gte,
-                        created_at_lte,
-                        transporter_id: transporterValue,
-                    };
-
-                    if (shiftValue && shiftValue !== 'all') {
-                        filters.milk_delivery_shift_id = shiftValue;
+                const online = await checkConnectivity();
+                if (!online) {
+                    if (!cancelled && isMountedRef.current) {
+                        setUserSummary([]);
                     }
+                    return;
+                }
 
-                    if (routeValue) {
-                        filters.route_id = routeValue;
-                    }
-                    const shifts = await fetchCommonData({
-                        cachable: false,
-                        name: "transporter_shift_summary",
-                        params: filters,
-                    });
+                const params = buildTransporterShiftSummaryParams(
+                    fromDate,
+                    toDate,
+                    transporterValue,
+                    shiftValue,
+                    routeValue
+                );
 
-                    if (shifts['error']) {
-                        Alert.alert("Error", shifts?.message);
-                        return;
-                    }
-                    setUserSummary(shifts || []);
-                } catch (error) {
-                    console.error("Error loading user summary:", error);
-                    Alert.alert("Error", `Failed to load user summary report ${JSON.stringify(error)} `);
-                } finally {
+                const records = await fetchTransporterShiftSummary(params);
+
+                if (cancelled || !isMountedRef.current) {
+                    return;
+                }
+
+                setUserSummary(records);
+            } catch (error: any) {
+                console.error("Error loading transporter shift summary:", error);
+                if (!cancelled && isMountedRef.current) {
+                    Alert.alert(
+                        "Error",
+                        error?.message || "Failed to load transporter shift summary."
+                    );
+                }
+            } finally {
+                if (!cancelled && isMountedRef.current) {
                     setLoading(false);
                 }
             }
         };
+
         loadReport();
+
+        return () => {
+            cancelled = true;
+        };
     }, [fromDate, toDate, transporterValue, shiftValue, routeValue]);
 
     // Helper: Persist printer to AsyncStorage
@@ -543,9 +576,7 @@ const ShiftSummaryReportScreen = () => {
         }, 0);
 
         let receipt = "";
-        receipt += "      E-DAIRY LIMITED\n";
-        receipt += "      P.O. Box [P.O. Box Number]\n";
-        receipt += "\n\n";
+        receipt += buildReceiptCompanyHeaderBlock(dairyName);
         receipt += "      TRANSPORTER SHIFT SUMMARY\n";
         receipt += "================================\n";
         const now = new Date();
@@ -554,10 +585,10 @@ const ShiftSummaryReportScreen = () => {
         receipt += `Date: ${dateStr} ${timeStr} \n`;
         receipt += `Date Range: ${fromDate.toLocaleDateString()} - ${toDate.toLocaleDateString()} \n`;
         receipt += `Transporter: ${selectedTransporter?.full_names || 'N/A'} \n`;
-        if (selectedShift && selectedShift !== 'all') {
+        if (selectedShift && shiftValue !== SHIFT_FILTER_ALL) {
             receipt += `Shift: ${selectedShift?.name || selectedShift || 'N/A'} \n`;
         }
-        if (selectedRoute) {
+        if (selectedRoute && routeValue !== ROUTE_FILTER_ALL) {
             receipt += `Route: ${selectedRoute?.route_name || selectedRoute?.name || 'N/A'} \n`;
         }
         receipt += "--------------------------------\n";
@@ -596,8 +627,14 @@ const ShiftSummaryReportScreen = () => {
 
         // Get selected transporter, shift, and route
         const selectedTransporter = (commonData?.transporters || []).find((t: any) => t.id === transporterValue);
-        const selectedShift = shiftValue !== 'all' ? (commonData?.shifts || []).find((s: any) => s.id === shiftValue) : null;
-        const selectedRoute = (commonData?.routes || []).find((r: any) => r.id === routeValue);
+        const selectedShift =
+            shiftValue !== SHIFT_FILTER_ALL
+                ? (commonData?.shifts || []).find((s: any) => s.id === shiftValue)
+                : null;
+        const selectedRoute =
+            routeValue !== ROUTE_FILTER_ALL
+                ? (commonData?.routes || []).find((r: any) => r.id === routeValue)
+                : null;
 
         // Format receipt
         let receiptText = "";
@@ -699,6 +736,12 @@ const ShiftSummaryReportScreen = () => {
                 nestedScrollEnabled={true}
             >
                 <Text style={styles.title}>Transporter Shift Summary</Text>
+
+                <ReferenceDataMissingBanner
+                    visible={referenceDataMissing}
+                    message={CORE_DATA_SETTINGS_MESSAGE}
+                />
+
                 <View style={styles.content}>
                     <View style={styles.row}>
                         <View style={styles.col}>
@@ -732,9 +775,12 @@ const ShiftSummaryReportScreen = () => {
                                 value={shiftValue}
                                 items={shiftItems}
                                 setOpen={setShiftOpen}
-                                setValue={setShiftValue}
+                                setValue={(callback) => {
+                                    const next = resolveDropDownPickerValue(callback, shiftValue);
+                                    setShiftValue(next);
+                                }}
                                 setItems={setShiftItems}
-                                placeholder="Select shift"
+                                placeholder="All"
                                 style={styles.dropdown}
                                 dropDownContainerStyle={styles.dropdownBox}
                                 zIndex={1800}
@@ -751,10 +797,13 @@ const ShiftSummaryReportScreen = () => {
                                 value={routeValue}
                                 items={routeItems}
                                 setOpen={setRouteOpen}
-                                setValue={setRouteValue}
+                                setValue={(callback) => {
+                                    const next = resolveDropDownPickerValue(callback, routeValue);
+                                    setRouteValue(next);
+                                }}
                                 setItems={setRouteItems}
                                 searchable={true}
-                                placeholder="Select route"
+                                placeholder="All"
                                 style={styles.dropdown}
                                 dropDownContainerStyle={styles.dropdownBox}
                                 zIndex={1700}
@@ -825,7 +874,7 @@ const ShiftSummaryReportScreen = () => {
                 <View style={styles.summarySection}>
                     <Text style={styles.sectionTitle}>Transporter Shift Summary</Text>
                     {loading ? (
-                        <ActivityIndicator size="large" color="#16a34a" style={{ marginTop: 20 }} />
+                        <ActivityIndicator size="large" color="#1E88E5" style={{ marginTop: 20 }} />
                     ) : userSummary.length === 0 ? (
                         <Text style={{ textAlign: 'center', marginVertical: 20, color: '#666' }}>
                             No records found
@@ -1061,7 +1110,7 @@ const styles = StyleSheet.create({
         color: '#333',
     },
     generateButton: {
-        backgroundColor: '#16a34a',
+        backgroundColor: '#1E88E5',
         paddingVertical: 14,
         borderRadius: 8,
         alignItems: 'center',

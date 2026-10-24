@@ -6,19 +6,25 @@ import {
     TouchableOpacity,
     StyleSheet,
     ScrollView,
-    Alert,
     Platform,
     KeyboardAvoidingView,
 } from "react-native";
 import Icon from "react-native-vector-icons/MaterialIcons";
 import DateTimePicker, { Event } from "@react-native-community/datetimepicker";
 import DropDownPicker from "react-native-dropdown-picker";
-import { globalStyles, getDropdownPickerModalProps } from "../../styles";
+import { getDropdownPickerModalProps } from "../../styles";
 import { renderDropdownItem } from "../../assets/styles/all";
 import { useFocusEffect } from "@react-navigation/native";
 import type { MemberPersonalInfo } from "../../types/memberRegistration";
 import { sanitizePersonalForMemberType } from "../../types/memberRegistration";
-import { isIndividualMemberType, getMemberPrimaryNameLabel, getMemberPrimaryNamePlaceholder, getPersonalInfoStepTitle } from "../../utils/memberType";
+import {
+    isIndividualMemberType,
+    getMemberPrimaryNameLabel,
+    getMemberPrimaryNamePlaceholder,
+    getPersonalInfoStepTitle,
+} from "../../utils/memberType";
+import { showRegistrationErrorAlert } from "../../utils/registrationAlert";
+import { colors, radii } from "../../theme/designTokens";
 
 interface PersonalInfoFormProps {
     memberTypeName: string;
@@ -36,6 +42,12 @@ const TITLE_OPTIONS = [
     { label: "Prof", value: "prof" },
 ];
 
+const MARITAL_OPTIONS = [
+    { label: "Single", value: "SINGLE" },
+    { label: "Married", value: "MARRIED" },
+    { label: "Divorced", value: "DIVORCED" },
+];
+
 const PersonalInfoForm: React.FC<PersonalInfoFormProps> = ({
     memberTypeName,
     memberTypeId,
@@ -49,6 +61,12 @@ const PersonalInfoForm: React.FC<PersonalInfoFormProps> = ({
     const [titleOpen, setTitleOpen] = useState(false);
     const [titleValue, setTitleValue] = useState<string | null>(initialData?.title || null);
     const [titleItems, setTitleItems] = useState(TITLE_OPTIONS);
+
+    const [maritalOpen, setMaritalOpen] = useState(false);
+    const [maritalValue, setMaritalValue] = useState<string | null>(
+        initialData?.marital_status || null
+    );
+    const [maritalItems, setMaritalItems] = useState(MARITAL_OPTIONS);
 
     const [form, setForm] = useState<MemberPersonalInfo>({
         member_type_id: memberTypeId,
@@ -95,23 +113,26 @@ const PersonalInfoForm: React.FC<PersonalInfoFormProps> = ({
     };
 
     const handleNext = () => {
-        const nameValid = isIndividual
-            ? form.first_name && form.last_name
-            : Boolean(form.first_name.trim());
+        // First name, last name and gender are required for every member type (the API needs them).
+        const nameValid = Boolean(form.first_name.trim() && form.last_name.trim() && form.gender);
 
         const sharedRequired = isIndividual
             ? nameValid && form.date_of_birth && form.birth_city
             : nameValid;
 
-        const individualRequired = !isIndividual || (form.gender && form.marital_status);
+        const maritalStatus = maritalValue || form.marital_status;
+        const individualRequired = !isIndividual || Boolean(maritalStatus);
 
         if (!sharedRequired || !individualRequired) {
-            Alert.alert("Missing Fields", "Please fill in all required fields.");
+            showRegistrationErrorAlert("Missing Fields", "Please fill in all required fields.");
             return;
         }
 
         if (isIndividual && !isAtLeast18YearsOld(form.date_of_birth)) {
-            Alert.alert("Age Requirement", "You must be at least 18 years old to register as a member.");
+            showRegistrationErrorAlert(
+                "Age Requirement",
+                "You must be at least 18 years old to register as a member."
+            );
             return;
         }
 
@@ -122,14 +143,14 @@ const PersonalInfoForm: React.FC<PersonalInfoFormProps> = ({
                     member_type_id: memberTypeId,
                     member_type_name: memberTypeName,
                     title: isIndividual ? titleValue || form.title : "",
-                    last_name: isIndividual ? form.last_name : "",
+                    last_name: form.last_name,
                     other_names: isIndividual ? form.other_names : "",
                     date_of_birth: isIndividual ? form.date_of_birth : "",
                     birth_city: form.birth_city,
                     id_no: isIndividual ? form.id_no : "",
                     id_date_of_issue: isIndividual ? form.id_date_of_issue : "",
-                    gender: isIndividual ? form.gender : "",
-                    marital_status: isIndividual ? form.marital_status : "",
+                    gender: form.gender,
+                    marital_status: isIndividual ? maritalStatus : "",
                 },
                 memberTypeName
             )
@@ -150,25 +171,34 @@ const PersonalInfoForm: React.FC<PersonalInfoFormProps> = ({
         }
     };
 
-    const renderRadio = (
-        field: "gender" | "marital_status",
-        value: string,
-        label: string
-    ) => (
-        <TouchableOpacity
-            key={value}
-            style={globalStyles.radioOption}
-            onPress={() => handleChange(field, value)}
-        >
-            <View
-                style={[
-                    globalStyles.radioCircle,
-                    form[field].toUpperCase() === value.toUpperCase() && globalStyles.radioSelected,
-                ]}
-            />
-            <Text style={globalStyles.radioLabel}>{label}</Text>
-        </TouchableOpacity>
-    );
+    const renderGenderCard = (value: "MALE" | "FEMALE", label: string) => {
+        const selected = form.gender.toUpperCase() === value;
+        const accent = value === "MALE" ? colors.primary : colors.femaleAccent;
+
+        return (
+            <TouchableOpacity
+                key={value}
+                style={[styles.genderCard, selected && { borderColor: colors.primary }]}
+                onPress={() => handleChange("gender", value)}
+                activeOpacity={0.85}
+            >
+                <View
+                    style={[
+                        styles.genderRadio,
+                        selected && styles.genderRadioSelected,
+                    ]}
+                >
+                    {selected ? <View style={styles.genderRadioInner} /> : null}
+                </View>
+                <Icon name="person" size={22} color={selected ? colors.primary : accent} />
+                <Text style={[styles.genderLabel, selected && { color: colors.primary }]}>
+                    {label}
+                </Text>
+            </TouchableOpacity>
+        );
+    };
+
+    const Required = () => <Text style={styles.required}> *</Text>;
 
     return (
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "padding"}>
@@ -176,136 +206,155 @@ const PersonalInfoForm: React.FC<PersonalInfoFormProps> = ({
                 nestedScrollEnabled
                 contentContainerStyle={styles.container}
                 keyboardShouldPersistTaps="handled"
-                onScrollBeginDrag={() => titleOpen && setTitleOpen(false)}
+                onScrollBeginDrag={() => {
+                    if (titleOpen) setTitleOpen(false);
+                    if (maritalOpen) setMaritalOpen(false);
+                }}
+                showsVerticalScrollIndicator={false}
             >
-                <Text style={globalStyles.pageTitle}>Member Registration</Text>
-                <Text style={globalStyles.pageSubTitle}>{getPersonalInfoStepTitle(memberTypeName)}</Text>
+                <View style={styles.sectionHeader}>
+                    <View style={styles.sectionAccent} />
+                    <Icon name="person-outline" size={20} color={colors.primary} />
+                    <Text style={styles.sectionTitle}>{getPersonalInfoStepTitle(memberTypeName)}</Text>
+                </View>
                 <Text style={styles.typeBadge}>{memberTypeName}</Text>
 
                 {isIndividual && (
-                    <View style={styles.dropdownCol}>
-                        <Text style={globalStyles.label}>Title</Text>
+                    <View style={[styles.fieldBlock, styles.dropdownCol]}>
+                        <Text style={styles.label}>Title</Text>
                         <DropDownPicker
                             {...getDropdownPickerModalProps("Select title")}
                             open={titleOpen}
                             value={titleValue}
                             items={titleItems}
-                            setOpen={setTitleOpen}
+                            setOpen={(open) => {
+                                setTitleOpen(open);
+                                if (open) setMaritalOpen(false);
+                            }}
                             setValue={setTitleValue}
                             setItems={setTitleItems}
                             placeholder="Select title"
                             searchable
                             searchPlaceholder="Search title..."
                             renderListItem={renderDropdownItem}
-                            style={globalStyles.basedropdown}
-                            dropDownContainerStyle={[
-                                globalStyles.basedropdown,
-                                globalStyles.dropdownListContainer,
-                            ]}
+                            style={styles.dropdown}
+                            dropDownContainerStyle={[styles.dropdown, styles.dropdownList]}
+                            placeholderStyle={styles.placeholder}
                             zIndex={7000}
                             zIndexInverse={2000}
                         />
                     </View>
                 )}
 
-                {isIndividual ? (
-                    <View style={globalStyles.row}>
-                        <View style={{ flex: 1, marginRight: 8 }}>
-                            <Text style={globalStyles.label}>
-                                First Name <Text style={styles.required}>*</Text>
+                    <View style={styles.nameRow}>
+                        <View style={styles.nameCol}>
+                            <Text style={styles.label}>
+                                First Name
+                                <Required />
                             </Text>
                             <TextInput
                                 ref={firstNameInputRef}
-                                style={[globalStyles.input, styles.input]}
+                                style={styles.input}
                                 value={form.first_name}
                                 onChangeText={(v) => handleChange("first_name", v)}
-                                placeholder="First name"
+                                placeholder="Enter first name"
+                                placeholderTextColor={colors.textMuted}
                             />
                         </View>
-                        <View style={{ flex: 1, marginLeft: 8 }}>
-                            <Text style={globalStyles.label}>
-                                Last Name <Text style={styles.required}>*</Text>
+                        <View style={styles.nameCol}>
+                            <Text style={styles.label}>
+                                Last Name
+                                <Required />
                             </Text>
                             <TextInput
-                                style={[globalStyles.input, styles.input]}
+                                style={styles.input}
                                 value={form.last_name}
                                 onChangeText={(v) => handleChange("last_name", v)}
-                                placeholder="Last name"
+                                placeholder="Enter last name"
+                                placeholderTextColor={colors.textMuted}
                             />
                         </View>
                     </View>
-                ) : (
-                    <View>
-                        <Text style={globalStyles.label}>
-                            {getMemberPrimaryNameLabel(memberTypeName)}{" "}
-                            <Text style={styles.required}>*</Text>
-                        </Text>
-                        <TextInput
-                            ref={firstNameInputRef}
-                            style={[globalStyles.input, styles.input]}
-                            value={form.first_name}
-                            onChangeText={(v) => handleChange("first_name", v)}
-                            placeholder={getMemberPrimaryNamePlaceholder(memberTypeName)}
-                        />
-                    </View>
-                )}
 
                 {isIndividual && (
-                    <View>
-                        <Text style={globalStyles.label}>Other Names</Text>
+                    <View style={styles.fieldBlock}>
+                        <Text style={styles.label}>Other Names</Text>
                         <TextInput
-                            style={[globalStyles.input, styles.input]}
+                            style={styles.input}
                             value={form.other_names}
                             onChangeText={(v) => handleChange("other_names", v)}
-                            placeholder="Middle or other names"
+                            placeholder="Enter other names"
+                            placeholderTextColor={colors.textMuted}
                         />
                     </View>
                 )}
 
                 {isIndividual && (
-                    <View>
-                        <Text style={globalStyles.label}>ID No.</Text>
+                    <View style={styles.fieldBlock}>
+                        <Text style={styles.label}>ID No. (Optional)</Text>
                         <TextInput
-                            style={[globalStyles.input, styles.input]}
+                            style={styles.input}
                             value={form.id_no}
                             onChangeText={(v) => handleChange("id_no", v)}
-                            placeholder="National ID number"
+                            placeholder="Enter ID number"
+                            placeholderTextColor={colors.textMuted}
                             keyboardType="default"
                         />
                     </View>
                 )}
 
+                <Text style={[styles.label, { marginTop: 4 }]}>
+                    Gender
+                    <Required />
+                </Text>
+                <View style={styles.genderRow}>
+                    {renderGenderCard("MALE", "Male")}
+                    {renderGenderCard("FEMALE", "Female")}
+                </View>
+
                 {isIndividual && (
                     <>
-                        <Text style={[globalStyles.label, { marginTop: 16 }]}>
-                            Gender <Text style={styles.required}>*</Text>
-                        </Text>
-                        <View style={globalStyles.row}>
-                            {renderRadio("gender", "MALE", "Male")}
-                            {renderRadio("gender", "FEMALE", "Female")}
-                        </View>
 
-                        <Text style={[globalStyles.label, { marginTop: 16 }]}>
-                            Marital Status <Text style={styles.required}>*</Text>
-                        </Text>
-                        <View style={globalStyles.row}>
-                            {renderRadio("marital_status", "SINGLE", "Single")}
-                            {renderRadio("marital_status", "MARRIED", "Married")}
-                            {renderRadio("marital_status", "DIVORCED", "Divorced")}
+                        <View style={[styles.fieldBlock, styles.dropdownCol, { zIndex: 6000 }]}>
+                            <Text style={styles.label}>
+                                Marital Status
+                                <Required />
+                            </Text>
+                            <DropDownPicker
+                                {...getDropdownPickerModalProps("Select marital status")}
+                                open={maritalOpen}
+                                value={maritalValue}
+                                items={maritalItems}
+                                setOpen={(open) => {
+                                    setMaritalOpen(open);
+                                    if (open) setTitleOpen(false);
+                                }}
+                                setValue={setMaritalValue}
+                                setItems={setMaritalItems}
+                                placeholder="Select marital status"
+                                renderListItem={renderDropdownItem}
+                                style={styles.dropdown}
+                                dropDownContainerStyle={[styles.dropdown, styles.dropdownList]}
+                                placeholderStyle={styles.placeholder}
+                                zIndex={6000}
+                                zIndexInverse={3000}
+                            />
                         </View>
                     </>
                 )}
 
                 {isIndividual && (
-                    <View>
-                        <Text style={globalStyles.label}>
-                            Date of Birth <Text style={styles.required}>*</Text>
+                    <View style={styles.fieldBlock}>
+                        <Text style={styles.label}>
+                            Date of Birth
+                            <Required />
                         </Text>
-                        <TouchableOpacity style={globalStyles.inputWithIcon} onPress={() => setShowDatePicker(true)}>
-                            <Text style={{ flex: 1, color: form.date_of_birth ? "#111827" : "#9ca3af" }}>
+                        <TouchableOpacity style={styles.inputWithIcon} onPress={() => setShowDatePicker(true)}>
+                            <Icon name="cake" size={18} color={colors.textMuted} style={styles.leadingIcon} />
+                            <Text style={{ flex: 1, color: form.date_of_birth ? colors.textPrimary : colors.textMuted }}>
                                 {form.date_of_birth || "Select date"}
                             </Text>
-                            <Icon name="calendar-today" size={20} color="#009688" />
+                            <Icon name="calendar-today" size={18} color={colors.primary} />
                         </TouchableOpacity>
                         {showDatePicker && (
                             <DateTimePicker
@@ -319,16 +368,17 @@ const PersonalInfoForm: React.FC<PersonalInfoFormProps> = ({
                 )}
 
                 {isIndividual && (
-                    <View>
-                        <Text style={globalStyles.label}>ID Date of Issue</Text>
+                    <View style={styles.fieldBlock}>
+                        <Text style={styles.label}>ID Date of Issue (Optional)</Text>
                         <TouchableOpacity
-                            style={globalStyles.inputWithIcon}
+                            style={styles.inputWithIcon}
                             onPress={() => setShowIdDateOfIssuePicker(true)}
                         >
-                            <Text style={{ flex: 1, color: form.id_date_of_issue ? "#111827" : "#9ca3af" }}>
+                            <Icon name="badge" size={18} color={colors.textMuted} style={styles.leadingIcon} />
+                            <Text style={{ flex: 1, color: form.id_date_of_issue ? colors.textPrimary : colors.textMuted }}>
                                 {form.id_date_of_issue || "Select ID issue date"}
                             </Text>
-                            <Icon name="calendar-today" size={20} color="#009688" />
+                            <Icon name="calendar-today" size={18} color={colors.primary} />
                         </TouchableOpacity>
                         {showIdDateOfIssuePicker && (
                             <DateTimePicker
@@ -341,35 +391,37 @@ const PersonalInfoForm: React.FC<PersonalInfoFormProps> = ({
                     </View>
                 )}
 
-                <View>
-                    <Text style={globalStyles.label}>
+                <View style={styles.fieldBlock}>
+                    <Text style={styles.label}>
                         {isIndividual ? "Birth City" : "City / Location"}
-                        {isIndividual ? <Text style={styles.required}> *</Text> : null}
+                        {isIndividual ? <Required /> : null}
                     </Text>
                     <TextInput
-                        style={[globalStyles.input, styles.input]}
+                        style={styles.input}
                         value={form.birth_city}
                         onChangeText={(v) => handleChange("birth_city", v)}
-                        placeholder="City"
+                        placeholder="Enter city"
+                        placeholderTextColor={colors.textMuted}
                     />
                 </View>
 
-                <View>
-                    <Text style={globalStyles.label}>Tax Number (KRA PIN)</Text>
+                <View style={styles.fieldBlock}>
+                    <Text style={styles.label}>Tax Number (KRA PIN)</Text>
                     <TextInput
-                        style={[globalStyles.input, styles.input]}
+                        style={styles.input}
                         value={form.tax_number}
                         onChangeText={(v) => handleChange("tax_number", v)}
-                        placeholder="Tax number"
+                        placeholder="Enter tax number"
+                        placeholderTextColor={colors.textMuted}
                     />
                 </View>
 
-                <View style={globalStyles.navRow}>
-                    <TouchableOpacity style={globalStyles.navButtonOutline} onPress={onPrevious}>
-                        <Text style={[globalStyles.navButtonText, { color: "#009688" }]}>← Previous</Text>
+                <View style={styles.navRow}>
+                    <TouchableOpacity style={styles.navButtonOutline} onPress={onPrevious}>
+                        <Text style={[styles.navButtonText, { color: colors.primary }]}>← Previous</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity style={globalStyles.navButtonFilled} onPress={handleNext}>
-                        <Text style={globalStyles.navButtonText}>Next →</Text>
+                    <TouchableOpacity style={styles.navButtonFilled} onPress={handleNext}>
+                        <Text style={styles.navButtonText}>Next →</Text>
                     </TouchableOpacity>
                 </View>
             </ScrollView>
@@ -379,33 +431,168 @@ const PersonalInfoForm: React.FC<PersonalInfoFormProps> = ({
 
 const styles = StyleSheet.create({
     container: {
-        padding: 20,
+        paddingHorizontal: 20,
+        paddingTop: 8,
         paddingBottom: 100,
+    },
+    sectionHeader: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        marginBottom: 10,
+    },
+    sectionAccent: {
+        width: 4,
+        height: 20,
+        borderRadius: 2,
+        backgroundColor: colors.primary,
+    },
+    sectionTitle: {
+        fontSize: 16,
+        fontWeight: "700",
+        color: colors.textPrimary,
     },
     typeBadge: {
         alignSelf: "flex-start",
-        backgroundColor: "#e0f2f1",
-        color: "#00796b",
+        backgroundColor: colors.primaryLight,
+        color: colors.primaryDark,
         paddingHorizontal: 12,
-        paddingVertical: 6,
-        borderRadius: 16,
-        fontSize: 13,
+        paddingVertical: 5,
+        borderRadius: radii.pill,
+        fontSize: 12,
         fontWeight: "600",
-        marginBottom: 16,
+        marginBottom: 18,
         overflow: "hidden",
+    },
+    fieldBlock: {
+        marginBottom: 4,
     },
     dropdownCol: {
         zIndex: 7000,
         elevation: 7,
-        marginBottom: 16,
+        marginBottom: 12,
     },
-    input: {
-        borderWidth: 1,
-        borderColor: "#d1d5db",
-        borderRadius: 8,
+    label: {
+        fontSize: 13,
+        color: colors.textSecondary,
+        marginBottom: 6,
+        fontWeight: "500",
     },
     required: {
-        color: "#ef4444",
+        color: colors.danger,
+    },
+    input: {
+        backgroundColor: colors.cardBg,
+        borderRadius: radii.md,
+        borderWidth: 1,
+        borderColor: colors.border,
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+        fontSize: 14,
+        color: colors.textPrimary,
+        marginBottom: 14,
+    },
+    inputWithIcon: {
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: colors.cardBg,
+        borderRadius: radii.md,
+        borderWidth: 1,
+        borderColor: colors.border,
+        paddingHorizontal: 12,
+        paddingVertical: 12,
+        marginBottom: 14,
+    },
+    leadingIcon: {
+        marginRight: 8,
+    },
+    dropdown: {
+        borderColor: colors.border,
+        borderWidth: 1,
+        borderRadius: radii.md,
+        backgroundColor: colors.cardBg,
+        minHeight: 48,
+    },
+    dropdownList: {
+        maxHeight: 280,
+    },
+    placeholder: {
+        color: colors.textMuted,
+    },
+    nameRow: {
+        flexDirection: "row",
+        gap: 12,
+        marginBottom: 2,
+    },
+    nameCol: {
+        flex: 1,
+    },
+    genderRow: {
+        flexDirection: "row",
+        gap: 12,
+        marginBottom: 16,
+    },
+    genderCard: {
+        flex: 1,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        borderWidth: 1.5,
+        borderColor: colors.border,
+        borderRadius: radii.lg,
+        paddingVertical: 14,
+        paddingHorizontal: 12,
+        backgroundColor: colors.cardBg,
+    },
+    genderRadio: {
+        width: 18,
+        height: 18,
+        borderRadius: 9,
+        borderWidth: 2,
+        borderColor: colors.border,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    genderRadioSelected: {
+        borderColor: colors.primary,
+    },
+    genderRadioInner: {
+        width: 8,
+        height: 8,
+        borderRadius: 4,
+        backgroundColor: colors.primary,
+    },
+    genderLabel: {
+        fontSize: 14,
+        fontWeight: "600",
+        color: colors.textPrimary,
+    },
+    navRow: {
+        flexDirection: "row",
+        justifyContent: "space-between",
+        width: "100%",
+        marginTop: 8,
+        gap: 10,
+    },
+    navButtonOutline: {
+        flex: 1,
+        borderWidth: 1.5,
+        borderColor: colors.primary,
+        paddingVertical: 13,
+        borderRadius: radii.pill,
+        alignItems: "center",
+    },
+    navButtonFilled: {
+        flex: 1,
+        backgroundColor: colors.primary,
+        paddingVertical: 13,
+        borderRadius: radii.pill,
+        alignItems: "center",
+    },
+    navButtonText: {
+        color: colors.textOnPrimary,
+        fontSize: 14,
+        fontWeight: "600",
     },
 });
 

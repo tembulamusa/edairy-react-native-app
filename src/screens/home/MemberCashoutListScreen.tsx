@@ -1,144 +1,228 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
     View,
     Text,
     StyleSheet,
     Alert,
     ScrollView,
+    ActivityIndicator,
+    RefreshControl,
 } from "react-native";
-import { useRoute } from "@react-navigation/native";
+import { useFocusEffect, useRoute } from "@react-navigation/native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import DropDownPicker from "react-native-dropdown-picker";
-import fetchCommonData from "../../components/utils/fetchCommonData";
 import CashoutsListComponent from "../../components/screenSections/MemberCashoutsComponent";
 import MemberCashoutActions from "../../components/modals/MemberCashoutActions";
+import ReferenceDataMissingBanner from "../../components/ReferenceDataMissingBanner";
+import { CORE_DATA_SETTINGS_MESSAGE } from "../../services/coreData";
+import { toCashoutMemberDropdownItems } from "../../utils/referenceDataFetch";
+import { resolveDropDownPickerValue } from "../../utils/dropdownItems";
+import { getDropdownPickerModalProps } from "../../styles";
+import useMemberDropdownSearch from "../../hooks/useMemberDropdownSearch";
+import {
+    loadCashoutMembersFromSQLite,
+    hasCashoutReferenceData,
+    mapStoredMemberToCashoutSelection,
+    fetchCashoutMemberDetails,
+    type CashoutMemberSelection,
+} from "../../services/cashoutReferenceData";
 
 const MemberCashoutListScreen: React.FC = () => {
     const route = useRoute();
     const routeParams = route.params as { memberId?: number } | undefined;
-    const [loading, setLoading] = useState(false);
-    const [customer_type, setCustomerType] = useState<string>("member");
+    const [loadingMemberDetails, setLoadingMemberDetails] = useState(false);
     const [commonData, setCommonData] = useState<{ members?: any[] }>({});
     const [memberValue, setMemberValue] = useState<number | null>(null);
-    const [selectedMember, setSelectedMember] = useState<any | null>(null);
+    const [selectedMember, setSelectedMember] = useState<CashoutMemberSelection | null>(null);
     const [memberOpen, setMemberOpen] = useState(false);
     const [memberItems, setMemberItems] = useState<{ label: string; value: number }[]>([]);
+    const [allMemberItems, setAllMemberItems] = useState<{ label: string; value: number }[]>([]);
     const [dropdownDisabled, setDropdownDisabled] = useState(false);
-    const [nextLevel, setNextLevel] = useState<string | null>(null);
+    const [referenceDataMissing, setReferenceDataMissing] = useState(false);
+    const [pullRefreshing, setPullRefreshing] = useState(false);
+    const [balanceRefreshKey, setBalanceRefreshKey] = useState(0);
+    const [cashoutsRefreshKey, setCashoutsRefreshKey] = useState(0);
 
-    // ✅ Load members and handle auto-selection for member-only users
-    useEffect(() => {
-        const loadCommonData = async () => {
-            try {
-                const [members] = await Promise.all([
-                    fetchCommonData({ name: "cashout_members", cachable: false }),
-                ]);
-                const formattedMembers = members.map((item: any) => ({
-                    id: item?.id,
-                    uuid: item?.uuid,
-                    first_name: item?.customer?.first_name || "",
-                    last_name: item?.customer?.last_name || "",
-                    primary_phone: item?.customer?.primary_phone || "",
-                    wallet_balance: item?.wallet_balance ?? 0,
-                    next_level: item?.next_level ?? null,
-                    member_id: item?.customer_id, // used for linking to user.member_id
-                    member_type: item?.customer_type,
-                }));
+    const applyAutoSelection = useCallback(
+        (members: any[]) => {
+            const applyMember = (member: any) => {
+                setMemberValue(Number(member.id));
+                setDropdownDisabled(false);
+            };
 
-                setCommonData({ members: formattedMembers });
-                setMemberItems(
-                    formattedMembers.map((m) => ({
-                        label: `${m.first_name} ${m.last_name} (${m.primary_phone})`,
-                        value: Number(m.id),
-                    }))
-                );
+            void (async () => {
+                try {
+                    const userDataString = await AsyncStorage.getItem("user");
+                    if (!userDataString) {
+                        return;
+                    }
 
-                // ✅ Get user info to determine auto-select logic
-                const userDataString = await AsyncStorage.getItem("user");
-                if (userDataString) {
                     const userData = JSON.parse(userDataString);
-                    const userGroups = userData?.user_groups || [];
-
+                    const userGroups: string[] = userData?.user_groups || [];
                     const isMemberOnly =
                         !userGroups.includes("transporter") &&
                         !userGroups.includes("employee");
-                    setNextLevel(userData?.member_details?.next_level || null);
 
-                    if (isMemberOnly) {
-                        // ✅ Match on member_id field, not id
-                        const matched = formattedMembers.find(
-                            (m) => m.member_id === userData.member_id
+                    if (isMemberOnly && userData?.member_id) {
+                        const matched = members.find(
+                            (member) => Number(member.id) === Number(userData.member_id)
                         );
                         if (matched) {
-                            setMemberValue(matched.id); // select the corresponding dropdown value
-                            setDropdownDisabled(true); // disable dropdown for member-only users
-                        }
-                    } else if (routeParams?.memberId) {
-                        // ✅ Auto-select member from route params (e.g., after cashout submission)
-                        const matched = formattedMembers.find(
-                            (m) => m.member_id === routeParams.memberId || m.id === routeParams.memberId
-                        );
-                        if (matched) {
-                            setMemberValue(matched.id);
-                            console.log("✅ Auto-selected member from route params:", matched.id);
+                            setMemberValue(Number(matched.id));
+                            setDropdownDisabled(true);
+                            return;
                         }
                     }
+
+                    if (routeParams?.memberId != null) {
+                        const matched = members.find(
+                            (member) => Number(member.id) === Number(routeParams.memberId)
+                        );
+                        if (matched) {
+                            applyMember(matched);
+                        }
+                    }
+                } catch (error) {
+                    console.error("[Cashouts] Failed to apply auto-selection:", error);
+                }
+            })();
+        },
+        [routeParams?.memberId]
+    );
+
+    const loadReferenceData = useCallback(async () => {
+        try {
+            const members = await loadCashoutMembersFromSQLite();
+
+            if (!hasCashoutReferenceData(members)) {
+                setReferenceDataMissing(true);
+                setCommonData({ members: [] });
+                setMemberItems([]);
+                return;
+            }
+
+            setReferenceDataMissing(false);
+            setCommonData({ members });
+            const memberDropdownItems = toCashoutMemberDropdownItems(members);
+            setAllMemberItems(memberDropdownItems);
+            setMemberItems(memberDropdownItems);
+            applyAutoSelection(members);
+        } catch (error: any) {
+            console.error("[Cashouts] Failed to load members from SQLite:", error);
+            Alert.alert("Error", "Failed to load members");
+        }
+    }, [applyAutoSelection]);
+
+    useEffect(() => {
+        loadReferenceData();
+    }, [loadReferenceData]);
+
+    useFocusEffect(
+        useCallback(() => {
+            loadReferenceData();
+        }, [loadReferenceData])
+    );
+
+    useEffect(() => {
+        let cancelled = false;
+
+        const loadSelectedMemberDetails = async () => {
+            if (!memberValue) {
+                setSelectedMember(null);
+                return;
+            }
+
+            const storedMember = commonData?.members?.find(
+                (member) => Number(member.id) === Number(memberValue)
+            );
+
+            if (!storedMember) {
+                setSelectedMember(null);
+                return;
+            }
+
+            setLoadingMemberDetails(true);
+            try {
+                const details = await fetchCashoutMemberDetails(memberValue, storedMember);
+                if (!cancelled) {
+                    setSelectedMember(
+                        details ?? mapStoredMemberToCashoutSelection(storedMember)
+                    );
                 }
             } catch (error) {
-                console.error("❌ Failed to load common data", error);
-                Alert.alert("Error", "Failed to load members");
+                console.error("[Cashouts] Failed to load member details:", error);
+                if (!cancelled) {
+                    setSelectedMember(mapStoredMemberToCashoutSelection(storedMember));
+                }
+            } finally {
+                if (!cancelled) {
+                    setLoadingMemberDetails(false);
+                }
             }
         };
 
-        loadCommonData();
-    }, [routeParams?.memberId]);
+        void loadSelectedMemberDetails();
 
-    // ✅ Update selectedMember when memberValue changes
-    useEffect(() => {
-        if (memberValue && commonData?.members?.length) {
-            const found = commonData.members.find((m) => m.id === memberValue);
-            setSelectedMember(found || null);
-        } else {
-            setSelectedMember(null);
-        }
-    }, [memberValue, commonData]);
+        return () => {
+            cancelled = true;
+        };
+    }, [memberValue, commonData?.members]);
+
+    const { handleMemberSearch, resetMemberDropdownItems } = useMemberDropdownSearch({
+        members: commonData.members || [],
+        setMembers: (members) => setCommonData((prev) => ({ ...prev, members })),
+        allMemberItems,
+        setAllMemberItems,
+        setMemberItems,
+        logContext: "Cashouts",
+        extendedSearch: true,
+    });
 
     const handleRefresh = async () => {
+        setCashoutsRefreshKey((key) => key + 1);
         try {
-            setLoading(true);
-            const [members] = await Promise.all([
-                fetchCommonData({ name: "cashout_members", cachable: false }),
-            ]);
+            const members = await loadCashoutMembersFromSQLite();
 
-            const formattedMembers = members.map((item: any) => ({
-                id: item?.id,
-                uuid: item?.uuid,
-                first_name: item?.customer?.first_name || "",
-                last_name: item?.customer?.last_name || "",
-                primary_phone: item?.customer?.primary_phone || "",
-                wallet_balance: item?.wallet_balance ?? 0,
-                next_level: item?.next_level ?? null,
-                member_id: item?.customer_id,
-                member_type: item?.customer_type,
-            }));
+            if (!hasCashoutReferenceData(members)) {
+                setReferenceDataMissing(true);
+                setCommonData({ members: [] });
+                setMemberItems([]);
+                return;
+            }
 
-            setCommonData({ members: formattedMembers });
-            setMemberItems(
-                formattedMembers.map((m) => ({
-                    label: `${m.first_name} ${m.last_name} (${m.primary_phone})`,
-                    value: Number(m.id),
-                }))
+            setReferenceDataMissing(false);
+            setCommonData({ members });
+            const memberDropdownItems = toCashoutMemberDropdownItems(members);
+            setAllMemberItems(memberDropdownItems);
+            setMemberItems(memberDropdownItems);
+
+            if (!memberValue) {
+                return;
+            }
+
+            const storedMember = members.find(
+                (member) => Number(member.id) === Number(memberValue)
             );
 
-            if (memberValue) {
-                const found = formattedMembers.find((m) => m.id === memberValue);
-                setSelectedMember(found || null);
+            if (storedMember) {
+                const details = await fetchCashoutMemberDetails(memberValue, storedMember);
+                setSelectedMember(
+                    details ?? mapStoredMemberToCashoutSelection(storedMember)
+                );
             }
         } catch (error) {
-            console.error("❌ Refresh failed", error);
+            console.error("[Cashouts] Refresh failed:", error);
             Alert.alert("Error", "Failed to refresh data.");
+        }
+    };
+
+    const handlePullRefresh = async () => {
+        setPullRefreshing(true);
+        setBalanceRefreshKey((key) => key + 1);
+        try {
+            await handleRefresh();
         } finally {
-            setLoading(false);
+            setPullRefreshing(false);
         }
     };
 
@@ -148,19 +232,30 @@ const MemberCashoutListScreen: React.FC = () => {
                 <Text style={styles.header}>Cashouts</Text>
             </View>
 
-            {/* Member Dropdown */}
+            <ReferenceDataMissingBanner
+                visible={referenceDataMissing}
+                message={CORE_DATA_SETTINGS_MESSAGE}
+            />
+
             <View style={styles.dropdownWrapper}>
                 <DropDownPicker
+                    {...getDropdownPickerModalProps("Select member")}
                     open={memberOpen}
                     value={memberValue}
                     items={memberItems}
                     setOpen={setMemberOpen}
-                    setValue={setMemberValue}
+                    setValue={(callback) => {
+                        const next = resolveDropDownPickerValue(callback, memberValue);
+                        setMemberValue(next as number | null);
+                    }}
                     setItems={setMemberItems}
                     placeholder="Select member"
                     searchable
-                    disabled={dropdownDisabled} // ✅ Disable when member-only
-                    searchPlaceholder="Search member..."
+                    disableLocalSearch
+                    searchPlaceholder="Search name, phone, member no or ID no..."
+                    onChangeSearchText={handleMemberSearch}
+                    onClose={resetMemberDropdownItems}
+                    disabled={dropdownDisabled}
                     zIndex={5000}
                     zIndexInverse={1000}
                     style={styles.dropdown}
@@ -173,7 +268,6 @@ const MemberCashoutListScreen: React.FC = () => {
                 />
             </View>
 
-            {/* Cashouts Section */}
             <View style={{ flex: 1 }}>
                 {!memberValue ? (
                     <View style={styles.emptyState}>
@@ -181,24 +275,47 @@ const MemberCashoutListScreen: React.FC = () => {
                             Please select a member to view cashouts.
                         </Text>
                     </View>
+                ) : loadingMemberDetails && !selectedMember ? (
+                    <View style={styles.emptyState}>
+                        <ActivityIndicator size="large" color="#1E88E5" />
+                        <Text style={styles.loadingText}>Loading member details...</Text>
+                    </View>
                 ) : (
-                    <ScrollView 
+                    <ScrollView
                         style={styles.contentArea}
                         contentContainerStyle={styles.contentAreaContainer}
                         showsVerticalScrollIndicator={true}
                         nestedScrollEnabled={true}
+                        refreshControl={
+                            <RefreshControl
+                                refreshing={pullRefreshing}
+                                onRefresh={() => void handlePullRefresh()}
+                                colors={["#1E88E5"]}
+                                tintColor="#1E88E5"
+                            />
+                        }
                     >
+                        {selectedMember?.primary_phone ? (
+                            <Text style={styles.memberPhone}>
+                                Phone: {String(selectedMember.primary_phone)}
+                            </Text>
+                        ) : null}
                         <View style={styles.actionsWrapper}>
                             <MemberCashoutActions
                                 memberId={memberValue}
                                 selectedMember={selectedMember}
                                 setSelectedmember={setSelectedMember}
                                 onRefresh={handleRefresh}
-                                customer_type={customer_type}
+                                balanceRefreshKey={balanceRefreshKey}
+                                storedMember={
+                                    commonData?.members?.find(
+                                        (member) => Number(member.id) === Number(memberValue)
+                                    ) ?? null
+                                }
                             />
                         </View>
                         <View style={styles.listWrapper}>
-                            <CashoutsListComponent memberId={memberValue} />
+                            <CashoutsListComponent memberId={memberValue} refreshKey={cashoutsRefreshKey} />
                         </View>
                     </ScrollView>
                 )}
@@ -210,9 +327,16 @@ const MemberCashoutListScreen: React.FC = () => {
 export default MemberCashoutListScreen;
 
 const styles = StyleSheet.create({
-    container: { 
-        flex: 1, 
-        padding: 20, 
+    memberPhone: {
+        fontSize: 14,
+        color: "#374151",
+        fontWeight: "600",
+        marginBottom: 8,
+        paddingHorizontal: 4,
+    },
+    container: {
+        flex: 1,
+        padding: 20,
         backgroundColor: "#f7fafc",
         overflow: "visible",
     },
@@ -222,13 +346,13 @@ const styles = StyleSheet.create({
         alignItems: "center",
         marginBottom: 16,
     },
-    header: { fontSize: 22, fontWeight: "700", color: "#0f766e" },
+    header: { fontSize: 22, fontWeight: "700", color: "#1E88E5" },
     dropdownWrapper: {
         zIndex: 5000,
         marginBottom: 16,
         overflow: "visible",
     },
-    dropdown: { 
+    dropdown: {
         borderColor: "#ccc",
     },
     dropdownContainer: {
@@ -251,6 +375,11 @@ const styles = StyleSheet.create({
         color: "#6b7280",
         textAlign: "center",
         fontWeight: "500",
+    },
+    loadingText: {
+        marginTop: 12,
+        fontSize: 15,
+        color: "#6b7280",
     },
     contentArea: {
         flex: 1,

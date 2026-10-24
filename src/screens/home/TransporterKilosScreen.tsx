@@ -24,9 +24,12 @@ import useBluetoothService from "../../hooks/useBluetoothService";
 import BluetoothConnectionModal from "../../components/modals/BluetoothConnectionModal";
 import SuccessModal from "../../components/modals/SuccessModal";
 import { findShiftForCurrentTime, getCurrentShiftPeriod, describeShiftPeriod } from "../../utils/shift";
+import { buildReceiptCompanyHeaderBlock } from "../../utils/receiptHeader";
+import { getDairyName, DEFAULT_DAIRY_NAME } from "../../utils/userPreferences";
 
 const TransporterKilosScreen = () => {
     const [commonData, setCommonData] = useState<any>({});
+    const [dairyName, setDairyName] = useState(DEFAULT_DAIRY_NAME);
     const navigation = useNavigation();
 
     // View mode and employee check
@@ -84,6 +87,10 @@ const TransporterKilosScreen = () => {
         return () => {
             isMountedRef.current = false;
         };
+    }, []);
+
+    useEffect(() => {
+        void getDairyName().then(setDairyName);
     }, []);
 
     // load common data and check user role
@@ -260,9 +267,7 @@ const TransporterKilosScreen = () => {
         netWeight: number
     ) => {
         let receipt = "";
-        receipt += "      E-DAIRY LIMITED\n";
-        receipt += "      P.O. Box [P.O. Box Number]\n";
-        receipt += "\n\n";
+        receipt += buildReceiptCompanyHeaderBlock(dairyName);
         receipt += "      TRANSPORTER KILOS RECEIPT\n";
         receipt += "================================\n";
         receipt += `Date: ${transactionDate.toISOString().split("T")[0]}\n`;
@@ -810,7 +815,7 @@ const TransporterKilosScreen = () => {
                         value={viewMode}
                         onValueChange={setViewMode}
                         trackColor={{ false: "#d1d5db", true: "#a7f3d0" }}
-                        thumbColor={viewMode ? "#16a34a" : "#f1f5f9"}
+                        thumbColor={viewMode ? "#1E88E5" : "#f1f5f9"}
                         style={{ transform: [{ scaleX: 1.4 }, { scaleY: 1.4 }] }}
                     />
                 </View>
@@ -849,7 +854,7 @@ const TransporterKilosScreen = () => {
 
                     {loadingList ? (
                         <View style={styles.loadingContainer}>
-                            <ActivityIndicator size="large" color="#16a34a" />
+                            <ActivityIndicator size="large" color="#1E88E5" />
                             <Text style={styles.loadingText}>Loading kilos...</Text>
                         </View>
                     ) : transporterKilosList.length > 0 ? (

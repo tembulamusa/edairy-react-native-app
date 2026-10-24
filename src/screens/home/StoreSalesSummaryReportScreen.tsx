@@ -20,6 +20,7 @@ import { renderDropdownItem } from '../../assets/styles/all';
 import { globalStyles, getDropdownPickerModalProps } from '../../styles';
 import { resolveDropDownPickerValue } from '../../utils/dropdownItems';
 import { toMemberDropdownItems, toStoreDropdownItems, pickDefaultStoreValue } from '../../utils/storeSales';
+import useMemberDropdownSearch from '../../hooks/useMemberDropdownSearch';
 import {
     fetchStoreSalesSummary,
     hasStoreSalesReferenceData,
@@ -27,6 +28,8 @@ import {
     checkConnectivity,
 } from '../../services/storeSalesReferenceData';
 import { initDatabase } from '../../services/offlineDatabase';
+import { buildReceiptCompanyHeaderBlock } from '../../utils/receiptHeader';
+import { getDairyName, DEFAULT_DAIRY_NAME } from '../../utils/userPreferences';
 import StoreSaleModal from '../../components/modals/StoreSaleModal';
 import ReferenceDataMissingBanner from '../../components/ReferenceDataMissingBanner';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -70,6 +73,7 @@ const SalesReportScreen = () => {
     const [memberOpen, setMemberOpen] = useState(false);
     const [memberValue, setMemberValue] = useState<number | null>(null);
     const [memberItems, setMemberItems] = useState<any[]>([]);
+    const [allMemberItems, setAllMemberItems] = useState<any[]>([]);
 
     const closeOtherDropdowns = useCallback((current: string) => {
         if (current !== 'store') setStoreOpen(false);
@@ -81,6 +85,7 @@ const SalesReportScreen = () => {
     const [printing, setPrinting] = useState(false);
     const [printerModalVisible, setPrinterModalVisible] = useState(false);
     const [referenceDataMissing, setReferenceDataMissing] = useState(false);
+    const [dairyName, setDairyName] = useState(DEFAULT_DAIRY_NAME);
 
     const {
         devices: printerDevices,
@@ -106,6 +111,10 @@ const SalesReportScreen = () => {
         };
     }, []);
 
+    useEffect(() => {
+        void getDairyName().then(setDairyName);
+    }, []);
+
 
     const applyReferenceData = useCallback((data: {
         members: any[];
@@ -116,11 +125,23 @@ const SalesReportScreen = () => {
         stores: any[];
     }) => {
         setCommonData(data);
-        setMemberItems(toMemberDropdownItems(data.members));
+        const memberDropdownItems = toMemberDropdownItems(data.members);
+        setAllMemberItems(memberDropdownItems);
+        setMemberItems(memberDropdownItems);
         const storeDropdownItems = toStoreDropdownItems(data.stores);
         setStoreItems(storeDropdownItems);
         setStoreValue((current) => pickDefaultStoreValue(storeDropdownItems, current));
     }, []);
+
+    const { handleMemberSearch, resetMemberDropdownItems } = useMemberDropdownSearch({
+        members: commonData.members || [],
+        setMembers: (members) =>
+            setCommonData((prev: any) => ({ ...prev, members })),
+        allMemberItems,
+        setAllMemberItems,
+        setMemberItems,
+        logContext: "StoreSalesSummary",
+    });
 
     const loadReferenceData = useCallback(async () => {
         try {
@@ -258,9 +279,7 @@ const SalesReportScreen = () => {
         totalAmountValue: number
     ) => {
         let receipt = "";
-        receipt += "      E-DAIRY LIMITED\n";
-        receipt += "      P.O. Box [P.O. Box Number]\n";
-        receipt += "\n\n";
+        receipt += buildReceiptCompanyHeaderBlock(dairyName);
         receipt += "      STORE SALES SUMMARY\n";
         receipt += "================================\n";
         const now = new Date();
@@ -300,7 +319,7 @@ const SalesReportScreen = () => {
         receipt += "\n\n";
 
         return receipt;
-    }, []);
+    }, [dairyName]);
 
     // Helper: Connect to any available InnerPrinter
     const connectToAnyAvailablePrinter = useCallback(async (): Promise<boolean> => {
@@ -875,7 +894,10 @@ const SalesReportScreen = () => {
                                 setItems={setMemberItems}
                                 placeholder="Select Member"
                                 searchable
-                                searchPlaceholder="Search members..."
+                                disableLocalSearch
+                                searchPlaceholder="Search name or member no..."
+                                onChangeSearchText={handleMemberSearch}
+                                onClose={resetMemberDropdownItems}
                                 renderListItem={renderDropdownItem}
                                 zIndex={DROPDOWN_STACK.member.zIndex}
                                 zIndexInverse={DROPDOWN_STACK.member.zIndexInverse}
@@ -916,7 +938,7 @@ const SalesReportScreen = () => {
                 <View style={styles.summarySection}>
                     <Text style={styles.sectionTitle}>Sales Summary</Text>
                     {loading ? (
-                        <ActivityIndicator size="large" color="#16a34a" style={{ marginTop: 20 }} />
+                        <ActivityIndicator size="large" color="#1E88E5" style={{ marginTop: 20 }} />
                     ) : storeSalesSummary?.length === 0 ? (
                         <View style={styles.summaryEmptyState}>
                             <Text style={styles.emptySummaryText}>
@@ -1110,7 +1132,7 @@ const styles = StyleSheet.create({
     newSaleButton: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: '#16a34a',
+        backgroundColor: '#1E88E5',
         paddingVertical: 8,
         paddingHorizontal: 14,
         borderRadius: 8,
@@ -1245,7 +1267,7 @@ const styles = StyleSheet.create({
         textAlign: 'center',
     },
     generateButton: {
-        backgroundColor: '#16a34a',
+        backgroundColor: '#1E88E5',
         paddingVertical: 14,
         borderRadius: 8,
         alignItems: 'center',

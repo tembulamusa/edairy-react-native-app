@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { BleManager, Device as BLEDevice, Characteristic } from "react-native-ble-plx";
-import { Platform, PermissionsAndroid, Alert } from "react-native";
+import { Platform, Alert } from "react-native";
 
 type BLEDeviceInfo = {
     id: string;
@@ -168,72 +168,18 @@ function useBLEService({
         }
     }, [ble]);
 
-    // Request BLE permissions
+    // Request BLE permissions + ensure Location is on (Android 12–14)
     const requestBLEPermissions = useCallback(async (): Promise<boolean> => {
-        if (Platform.OS !== 'android') return true;
+        if (Platform.OS !== "android") return true;
         try {
-            console.log('[BLE] Requesting Bluetooth permissions...');
-
-            // Determine which permissions to request based on Android version
-            const permissionsToRequest = [];
-
-            if (Platform.Version >= 31) { // Android 12+
-                permissionsToRequest.push(
-                    PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
-                    PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
-                    PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
-                );
-            } else {
-                permissionsToRequest.push(
-                    PermissionsAndroid.PERMISSIONS.BLUETOOTH,
-                    PermissionsAndroid.PERMISSIONS.BLUETOOTH_ADMIN,
-                    PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
-                    PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION
-                );
-            }
-
-            const result = await PermissionsAndroid?.requestMultiple?.(permissionsToRequest);
-
-            console.log('[BLE] Permission results:', result);
-
-            // Check if all required permissions are granted
-            const allGranted = Object.values(result).every(v => v === PermissionsAndroid.RESULTS.GRANTED);
-
-            if (!allGranted) {
-                const deniedPermissions = Object.entries(result)
-                    .filter(([_, status]) => status !== PermissionsAndroid.RESULTS.GRANTED)
-                    .map(([permission, _]) => permission);
-
-                console.warn('[BLE] Denied permissions:', deniedPermissions);
-
-                Alert.alert(
-                    'Permissions Required',
-                    `Bluetooth permissions are required to connect to scale devices. Please grant the following permissions:\n\n${deniedPermissions.join('\n')}`,
-                    [
-                        {
-                            text: 'Open Settings',
-                            onPress: () => {
-                                // Try to open app settings
-                                try {
-                                    // This would require react-native-permissions or similar
-                                    console.log('Please go to app settings and enable Bluetooth permissions');
-                                } catch (e) {
-                                    console.error('Could not open settings:', e);
-                                }
-                            }
-                        },
-                        { text: 'Cancel', style: 'cancel' }
-                    ]
-                );
-            }
-
-            return allGranted;
+            const { ensureAndroidBleReadyForScale } = require("../utils/bluetoothPermissions");
+            return await ensureAndroidBleReadyForScale();
         } catch (e) {
-            console.error('[BLE] Error requesting permissions:', e);
+            console.error("[BLE] Error requesting permissions:", e);
             Alert.alert(
-                'Permission Error',
-                'Failed to request Bluetooth permissions. Please check your device settings.',
-                [{ text: 'OK' }]
+                "Permission Error",
+                "Failed to request Bluetooth permissions. Please check your device settings.",
+                [{ text: "OK" }]
             );
             return false;
         }

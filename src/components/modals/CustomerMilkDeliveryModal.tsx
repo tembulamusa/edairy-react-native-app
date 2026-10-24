@@ -19,6 +19,7 @@ import DropDownPicker from "react-native-dropdown-picker";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { renderDropdownItem } from "../../assets/styles/all";
 import { globalStyles, getDropdownPickerModalProps } from "../../styles";
+import { colors } from "../../theme/designTokens";
 import { resolveDropDownPickerValue, toShiftDropdownItems } from "../../utils/dropdownItems";
 import { toCustomerDropdownItems } from "../../utils/referenceDataFetch";
 import { toTransporterDropdownItems } from "../../utils/transporter";
@@ -46,6 +47,7 @@ import {
     getOfflineBlockedMessage,
 } from "../../utils/offlineSaveGate";
 import { REFERENCE_DATA_FETCH_LIMIT } from "../../utils/referenceDataFetch";
+import { fetchCustomersForTransporter } from "../../services/milkDeliveryReferenceData";
 import { getMilkCanLabel, getMilkCanTare, toMilkCanDropdownItems } from "../../utils/milkCan";
 import useBluetoothService from "../../hooks/useBluetoothService";
 import BluetoothConnectionModal from "./BluetoothConnectionModal";
@@ -243,6 +245,7 @@ const CustomerMilkDeliveryModal: React.FC<CustomerMilkDeliveryModalProps> = ({
     const [customerOpen, setCustomerOpen] = useState(false);
     const [customerValue, setCustomerValue] = useState<number | null>(null);
     const [customerItems, setCustomerItems] = useState<any[]>([]);
+    const [loadingCustomers, setLoadingCustomers] = useState(false);
 
     const [transporterOpen, setTransporterOpen] = useState(false);
     const [transporterValue, setTransporterValue] = useState<number | null>(null);
@@ -293,9 +296,17 @@ const CustomerMilkDeliveryModal: React.FC<CustomerMilkDeliveryModalProps> = ({
 
     const handleTransporterSelect = useCallback((val: number | null) => {
         if (val == null) {
+            setTransporterValue(null);
+            setCustomerValue(null);
+            setCustomerItems([]);
+            setCustomerOpen(false);
             return;
         }
+
         setTransporterValue(val);
+        setCustomerValue(null);
+        setCustomerItems([]);
+        setCustomerOpen(false);
     }, []);
 
     const applyTransporterDefaults = useCallback(
@@ -343,16 +354,15 @@ const CustomerMilkDeliveryModal: React.FC<CustomerMilkDeliveryModalProps> = ({
             return;
         }
 
-        const customers = commonData?.customers || [];
         const transporters = commonData?.transporters || [];
         const shifts = commonData?.shifts || [];
 
-        setCustomerItems(toCustomerDropdownItems(customers));
         setTransporterItems(toTransporterDropdownItems(transporters));
         setShiftItems(toShiftDropdownItems(shifts));
 
         setDeliveryNote("");
         setCustomerValue(null);
+        setCustomerItems([]);
         setScaleWeight(null);
         setScaleWeightText("");
         setMeasuringCan(null);
@@ -374,6 +384,59 @@ const CustomerMilkDeliveryModal: React.FC<CustomerMilkDeliveryModalProps> = ({
 
         applyTransporterDefaults(transporters);
     }, [visible, commonData, applyTransporterDefaults]);
+
+    useEffect(() => {
+        if (!visible || transporterValue == null) {
+            return;
+        }
+
+        let cancelled = false;
+
+        const loadCustomersForTransporter = async () => {
+            setLoadingCustomers(true);
+            setCustomerValue(null);
+            setCustomerItems([]);
+            setCustomerOpen(false);
+
+            try {
+                const online = await checkConnectivity();
+
+                if (!online) {
+                    const filtered = (commonData?.customers || []).filter(
+                        (customer: any) =>
+                            Number(customer?.transporter_id) === Number(transporterValue)
+                    );
+                    if (!cancelled) {
+                        setCustomerItems(toCustomerDropdownItems(filtered));
+                    }
+                    return;
+                }
+
+                const customers = await fetchCustomersForTransporter(transporterValue);
+                if (!cancelled) {
+                    setCustomerItems(toCustomerDropdownItems(customers));
+                }
+            } catch (error) {
+                console.error(
+                    "[CustomerMilkDelivery] Failed to load customers for transporter:",
+                    error
+                );
+                if (!cancelled) {
+                    setCustomerItems([]);
+                }
+            } finally {
+                if (!cancelled) {
+                    setLoadingCustomers(false);
+                }
+            }
+        };
+
+        void loadCustomersForTransporter();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [visible, transporterValue, commonData?.customers]);
 
     useEffect(() => {
         if (!visible) {
@@ -791,6 +854,9 @@ const CustomerMilkDeliveryModal: React.FC<CustomerMilkDeliveryModalProps> = ({
                                     value={customerValue}
                                     items={customerItems}
                                     setOpen={(open) => {
+                                        if (transporterValue == null || loadingCustomers) {
+                                            return;
+                                        }
                                         setCustomerOpen(open);
                                         if (open) closeOtherDropdowns("customer");
                                     }}
@@ -802,7 +868,14 @@ const CustomerMilkDeliveryModal: React.FC<CustomerMilkDeliveryModalProps> = ({
                                         setCustomerValue(next as number | null);
                                     }}
                                     setItems={setCustomerItems}
-                                    placeholder="Select customer"
+                                    placeholder={
+                                        transporterValue == null
+                                            ? "Select transporter first"
+                                            : loadingCustomers
+                                              ? "Loading customers..."
+                                              : "Select customer"
+                                    }
+                                    disabled={transporterValue == null || loadingCustomers}
                                     searchable
                                     searchPlaceholder="Search customer..."
                                     renderListItem={renderDropdownItem}
@@ -1027,7 +1100,7 @@ export default CustomerMilkDeliveryModal;
 
 const styles = StyleSheet.create({
     fullModal: { flex: 1, backgroundColor: "#fff" },
-    headerWrapper: { backgroundColor: "#1b7f74" },
+    headerWrapper: { backgroundColor: colors.primary },
     header: {
         flexDirection: "row",
         justifyContent: "space-between",
@@ -1086,7 +1159,7 @@ const styles = StyleSheet.create({
     scaleLinkText: {
         fontSize: 12,
         fontWeight: "700",
-        color: "#2563eb",
+        color: "#1E88E5",
         marginLeft: 8,
     },
     netValue: {
@@ -1154,7 +1227,7 @@ const styles = StyleSheet.create({
     scaleConnectedText: { color: "#22c55e", fontWeight: "600", fontSize: 12 },
     scaleChangeText: {
         marginLeft: 8,
-        color: "#2563eb",
+        color: "#1E88E5",
         fontSize: 10,
         fontWeight: "500",
         textDecorationLine: "underline",
@@ -1175,6 +1248,6 @@ const styles = StyleSheet.create({
         marginHorizontal: 6,
     },
     cancelButton: { backgroundColor: "#6b7280" },
-    saveButton: { backgroundColor: "#16a34a" },
+    saveButton: { backgroundColor: "#1E88E5" },
     buttonText: { color: "#fff", fontWeight: "600" },
 });

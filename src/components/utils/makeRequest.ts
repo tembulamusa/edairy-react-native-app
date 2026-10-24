@@ -1,15 +1,11 @@
 import { Alert } from "react-native";
 import { getAuthToken } from "./local-storage";
 import NetInfo from '@react-native-community/netinfo';
-
+import { joinApiUrl, resolveApiBaseUrl } from "../../utils/appInstanceConfig";
 let hasShownNetworkAlert = false;
 let networkAlertCount = 0;
 
-const DEFAULT_BASE_URL = "https://api.arithi.edairy.africa";
-
-const getServerUrl = async (): Promise<string> => {
-    return `${DEFAULT_BASE_URL}/api/`;
-};
+export const getServerUrl = resolveApiBaseUrl;
 
 export type MakeRequestOptions = {
     url: string;
@@ -20,6 +16,8 @@ export type MakeRequestOptions = {
     /** When true, send `data` as multipart/form-data. Auto-detected when `data` is FormData. */
     isFormData?: boolean;
     skipAuth?: boolean;
+    /** When true, do not show the built-in network Alert (caller handles UX). */
+    suppressNetworkAlert?: boolean;
 };
 
 /** True when the request body should be sent as multipart/form-data. */
@@ -67,6 +65,7 @@ const makeRequest = async ({
     responseType = "json",
     isFormData = false,
     skipAuth = false,
+    suppressNetworkAlert = false,
 }: MakeRequestOptions) => {
     const endpoint = url;
     const netInfo = await NetInfo.fetch();
@@ -74,7 +73,7 @@ const makeRequest = async ({
         netInfo.isConnected === true && netInfo.isInternetReachable !== false;
 
     if (!isCurrentlyConnected) {
-        if (!hasShownNetworkAlert) {
+        if (!suppressNetworkAlert && !hasShownNetworkAlert) {
             hasShownNetworkAlert = true;
             networkAlertCount++;
             Alert.alert(
@@ -86,21 +85,35 @@ const makeRequest = async ({
                         text: "Retry",
                         onPress: () => {
                             setTimeout(() => {
-                                makeRequest({ url: endpoint, method, data, use_jwt, responseType, isFormData, skipAuth });
+                                makeRequest({
+                                    url: endpoint,
+                                    method,
+                                    data,
+                                    use_jwt,
+                                    responseType,
+                                    isFormData,
+                                    skipAuth,
+                                    suppressNetworkAlert,
+                                });
                             }, 10000);
                         },
                     },
                 ]
             );
         }
-        return [503, { message: "No internet connection" }];
+        return [503, { message: "No internet connection", networkError: true }];
     }
 
     hasShownNetworkAlert = false;
     networkAlertCount = 0;
 
-    const baseUrl = await getServerUrl();
-    const fullUrl = `${baseUrl}${endpoint}`;
+    const baseUrl = await resolveApiBaseUrl();
+    const fullUrl = joinApiUrl(baseUrl, endpoint);
+
+    console.log("[makeRequest] ────────────────────────────────────────");
+    console.log(`[makeRequest] ${method} ${fullUrl}`);
+    console.log(`[makeRequest] baseUrl: ${baseUrl}`);
+    console.log(`[makeRequest] endpoint: ${endpoint}`);
 
     const headers: Record<string, string> = {
         accept: "application/json",
@@ -142,16 +155,33 @@ const makeRequest = async ({
             result = {};
         }
 
+        if (response.status >= 400) {
+            console.warn(
+                `[makeRequest] FAILED ${method} ${fullUrl} -> HTTP ${response.status}`,
+                result
+            );
+        } else {
+            console.log(`[makeRequest] OK ${method} ${fullUrl} -> HTTP ${response.status}`);
+        }
+
         return [response.status, result];
     } catch (err: any) {
-        console.error("Fetch error:", err);
+        console.error(`[makeRequest] ERROR ${method} ${fullUrl}`, err);
 
-        const isNetworkError = err.message?.includes('Network request failed') ||
-            err.message?.includes('fetch') ||
-            err.code === 'NETWORK_ERROR';
+        const message = String(err?.message || "");
+        const isNetworkError =
+            message.includes("Network request failed") ||
+            message.includes("Failed to fetch") ||
+            message.includes("Network Error") ||
+            message.toLowerCase().includes("timed out") ||
+            message.toLowerCase().includes("timeout") ||
+            message.toLowerCase().includes("could not connect") ||
+            message.toLowerCase().includes("unable to resolve host") ||
+            err?.code === "NETWORK_ERROR" ||
+            err?.name === "TypeError";
 
         if (isNetworkError) {
-            if (!hasShownNetworkAlert) {
+            if (!suppressNetworkAlert && !hasShownNetworkAlert) {
                 hasShownNetworkAlert = true;
                 networkAlertCount++;
                 Alert.alert(
@@ -163,18 +193,30 @@ const makeRequest = async ({
                             text: "Retry",
                             onPress: () => {
                                 setTimeout(() => {
-                                    makeRequest({ url: endpoint, method, data, use_jwt, responseType, isFormData, skipAuth });
+                                    makeRequest({
+                                        url: endpoint,
+                                        method,
+                                        data,
+                                        use_jwt,
+                                        responseType,
+                                        isFormData,
+                                        skipAuth,
+                                        suppressNetworkAlert,
+                                    });
                                 }, 1000);
                             },
                         },
                     ]
                 );
             }
-        } else {
+            return [500, { message: "Network error", networkError: true }];
+        }
+
+        if (!suppressNetworkAlert) {
             Alert.alert("Error", "An unexpected error occurred. Please try again.");
         }
 
-        return [500, { message: "Network error" }];
+        return [500, { message: "Request failed", networkError: false }];
     }
 };
 

@@ -8,7 +8,6 @@ import {
     ScrollView,
     KeyboardAvoidingView,
     Platform,
-    Alert,
     Switch,
 } from "react-native";
 import DropDownPicker from "react-native-dropdown-picker";
@@ -16,6 +15,7 @@ import Icon from "react-native-vector-icons/MaterialIcons";
 import { globalStyles, getDropdownPickerModalProps } from "../../styles";
 import { renderDropdownItem } from "../../assets/styles/all";
 import { resolveDropDownPickerValue } from "../../utils/dropdownItems";
+import { showRegistrationErrorAlert } from "../../utils/registrationAlert";
 import {
     createEmptyNextOfKin,
     EMPTY_MEMBER_CONTACTS,
@@ -51,7 +51,7 @@ const SectionHeader = ({
 }) => (
     <View style={styles.sectionHeader}>
         <View style={styles.sectionTitleRow}>
-            <Icon name={icon} size={22} color="#009688" />
+            <Icon name={icon} size={22} color="#1E88E5" />
             <Text style={styles.sectionTitle}>{title}</Text>
         </View>
         <Text style={styles.sectionSubtitle}>{subtitle}</Text>
@@ -138,7 +138,7 @@ const NextOfKin: React.FC<NextOfKinProps> = ({
 
     const handleNext = () => {
         if (!contacts.primary_phone.trim()) {
-            Alert.alert("Missing Fields", "Primary phone is required.");
+            showRegistrationErrorAlert("Missing Fields", "Primary phone is required.");
             return;
         }
 
@@ -154,7 +154,10 @@ const NextOfKin: React.FC<NextOfKinProps> = ({
 
         const validKins = kins.filter((kin) => kin.full_name.trim() && kin.relationship.trim());
         if (validKins.length === 0) {
-            Alert.alert("Missing Fields", "Add at least one next of kin with full name and relationship.");
+            showRegistrationErrorAlert(
+                "Missing Fields",
+                "Add at least one next of kin with full name and relationship."
+            );
             return;
         }
 
@@ -307,8 +310,8 @@ const NextOfKin: React.FC<NextOfKinProps> = ({
                         <Switch
                             value={kin.status !== false}
                             onValueChange={(value) => updateKin(index, "status", value)}
-                            trackColor={{ false: "#d1d5db", true: "#80cbc4" }}
-                            thumbColor={kin.status !== false ? "#009688" : "#f4f4f5"}
+                            trackColor={{ false: "#d1d5db", true: "#BBDEFB" }}
+                            thumbColor={kin.status !== false ? "#1E88E5" : "#f4f4f5"}
                         />
                     </View>
                     <View style={styles.switchRow}>
@@ -316,8 +319,8 @@ const NextOfKin: React.FC<NextOfKinProps> = ({
                         <Switch
                             value={Boolean(kin.is_primary)}
                             onValueChange={(value) => setPrimary(index, value)}
-                            trackColor={{ false: "#d1d5db", true: "#80cbc4" }}
-                            thumbColor={kin.is_primary ? "#009688" : "#f4f4f5"}
+                            trackColor={{ false: "#d1d5db", true: "#BBDEFB" }}
+                            thumbColor={kin.is_primary ? "#1E88E5" : "#f4f4f5"}
                         />
                     </View>
                 </FormCol>
@@ -399,7 +402,7 @@ const NextOfKin: React.FC<NextOfKinProps> = ({
                             <View style={styles.kinList}>{kins.map(renderKinForm)}</View>
 
                             <TouchableOpacity style={styles.addButton} onPress={addKin}>
-                                <Icon name="add" size={20} color="#009688" />
+                                <Icon name="add" size={20} color="#1E88E5" />
                                 <Text style={styles.addButtonText}>Add Next of Kin</Text>
                             </TouchableOpacity>
                         </View>
@@ -408,7 +411,7 @@ const NextOfKin: React.FC<NextOfKinProps> = ({
 
                 <View style={globalStyles.navRow}>
                     <TouchableOpacity style={globalStyles.navButtonOutline} onPress={onPrevious}>
-                        <Text style={[globalStyles.navButtonText, { color: "#009688" }]}>← Previous</Text>
+                        <Text style={globalStyles.navButtonTextOutline}>← Previous</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={globalStyles.navButtonFilled} onPress={handleNext}>
                         <Text style={globalStyles.navButtonText}>Next →</Text>
@@ -453,7 +456,7 @@ const styles = StyleSheet.create({
     sectionTitle: {
         fontSize: 18,
         fontWeight: "700",
-        color: "#009688",
+        color: "#1E88E5",
     },
     sectionSubtitle: {
         marginTop: 8,
@@ -519,7 +522,7 @@ const styles = StyleSheet.create({
         paddingVertical: 8,
     },
     addButtonText: {
-        color: "#009688",
+        color: "#1E88E5",
         fontWeight: "600",
         fontSize: 15,
     },

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
     Modal,
     View,
@@ -10,15 +10,34 @@ import {
     KeyboardAvoidingView,
     Platform,
     ScrollView,
-    Alert,
 } from "react-native";
+import MaterialIcons from "react-native-vector-icons/MaterialIcons";
 import SmsRetriever from "react-native-sms-retriever";
-import makeRequest from "../utils/makeRequest";
+import {
+    confirmCashoutOtp,
+    getCashoutConfirmedMessage,
+    requestCashoutOtp,
+    resolveCashoutType,
+} from "../../services/cashoutService";
+import { colors } from "../../theme/designTokens";
+
+const OTP_RESEND_COOLDOWN_SECONDS = 30;
 
 type AcceptanceModalProps = {
     visible: boolean;
     amount: string;
-    activeCashout: { id?: string; uuid?: string, repayment_amount: string } | null;
+    activeCashout: {
+        id?: string;
+        uuid?: string;
+        repayment_amount?: string;
+        customer_type?: string;
+    } | null;
+    phone?: string;
+    payableAmount?: string;
+    loanuid?: string;
+    onSend?: () => void;
+    /** Called after the OTP is accepted by the server. */
+    onConfirmed?: () => void;
     onClose: () => void;
 };
 
@@ -26,45 +45,69 @@ const AcceptanceModal: React.FC<AcceptanceModalProps> = ({
     visible,
     amount,
     activeCashout,
+    phone,
+    onSend,
+    onConfirmed,
     onClose,
 }) => {
     const [otp, setOtp] = useState("");
-    const [loading, setLoading] = useState(true);
+    const [loading, setLoading] = useState(false);
     const [message, setMessage] = useState("");
     const [errors, setErrors] = useState<string[]>([]);
+    const [otpSent, setOtpSent] = useState(false);
+    const [resendCooldown, setResendCooldown] = useState(0);
+    const [confirmed, setConfirmed] = useState(false);
+    const inFlightRef = useRef(false);
+    // `user-loans` records default to loans when the type isn't returned.
+    const cashoutType = resolveCashoutType(activeCashout) ?? "loan";
+    const confirmedTitle =
+        cashoutType === "dbu"
+            ? "DBU Cashout Confirmed"
+            : cashoutType === "cash"
+              ? "Cashout Confirmed"
+              : "Loan Confirmed";
 
     // 🟩 When modal opens, request OTP and start SMS listener
     useEffect(() => {
-        if (visible && activeCashout?.id) {
-            handleRequestOtp();
-            startSmsListener();
+        setOtp("");
+        setMessage("");
+        setErrors([]);
+        setOtpSent(false);
+        setResendCooldown(0);
+        setConfirmed(false);
 
+        if (visible && activeCashout?.uuid) {
+            handleRequestOtp(true);
+            startSmsListener();
         } else {
             stopSmsListener();
-            setOtp("");
-            setMessage("");
-            setErrors([]);
         }
         return stopSmsListener;
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [visible]);
+
+    useEffect(() => {
+        if (resendCooldown <= 0) {
+            return;
+        }
+        const timer = setTimeout(() => setResendCooldown((value) => value - 1), 1000);
+        return () => clearTimeout(timer);
+    }, [resendCooldown]);
 
     // 🟩 SMS listening and auto-fill
     const startSmsListener = async () => {
         try {
             await SmsRetriever.startSmsRetriever();
-            const subscription = SmsRetriever.addSmsListener(event => {
+            SmsRetriever.addSmsListener(event => {
                 const msg = event.message || "";
                 // ✅ Example: "Your DTB OTP is 123456"
                 const otpMatch = msg.match(/\b\d{6}\b/);
                 if (otpMatch) {
-                    const detectedOtp = otpMatch[0];
-                    setOtp(detectedOtp);
+                    setOtp(otpMatch[0]);
                     setMessage("OTP auto-filled from SMS");
                 }
                 SmsRetriever.removeSmsListener();
             });
-
-            // store subscription if needed
         } catch (error) {
             console.log("Error starting SMS retriever:", error);
         }
@@ -78,33 +121,44 @@ const AcceptanceModal: React.FC<AcceptanceModalProps> = ({
         }
     };
 
-    // 🔹 Request OTP
-    const handleRequestOtp = async () => {
-        if (!activeCashout?.uuid) return;
+    const runExclusive = async (action: () => Promise<void>) => {
+        if (inFlightRef.current) {
+            return;
+        }
+        inFlightRef.current = true;
+        setLoading(true);
         try {
-            setLoading(true);
-            setMessage("");
-            const [status, response] = await makeRequest({
-                url: `loan-acceptance-otp-request?id=${activeCashout.uuid}`,
-                method: "GET",
-            });
-            if ([200, 201].includes(status)) {
-                setMessage("OTP has been sent to your phone. Enter and confirm to proceed.");
-            } else {
-                setMessage(response?.message || "Failed to request OTP");
-                setErrors(response?.errors || []);
-            }
-        } catch (error) {
-            console.error("OTP request error:", error);
-            setMessage("Failed to send OTP. Try again.");
+            await action();
         } finally {
+            inFlightRef.current = false;
             setLoading(false);
         }
     };
 
+    // 🔹 Request OTP
+    const handleRequestOtp = (isInitial = false) => {
+        if (!activeCashout?.uuid || (!isInitial && resendCooldown > 0)) return;
+        const cashoutUuid = activeCashout.uuid;
+
+        void runExclusive(async () => {
+            setMessage(!isInitial && otpSent ? "Resending OTP..." : "Sending OTP...");
+            setErrors([]);
+            const result = await requestCashoutOtp(cashoutUuid);
+            if (result.success) {
+                setOtpSent(true);
+                setResendCooldown(OTP_RESEND_COOLDOWN_SECONDS);
+                setMessage("OTP has been sent to your phone. Enter and confirm to proceed.");
+            } else {
+                setMessage("");
+                setErrors([result.message || "Failed to request OTP", ...(result.errors || [])]);
+            }
+        });
+    };
+
     // 🔹 Confirm OTP
-    const handleConfirmOtp = async () => {
-        if (!otp || otp.length !== 6) {
+    const handleConfirmOtp = () => {
+        const trimmedOtp = otp.trim();
+        if (!/^\d{6}$/.test(trimmedOtp)) {
             setErrors(["OTP must be exactly 6 digits"]);
             return;
         }
@@ -113,33 +167,39 @@ const AcceptanceModal: React.FC<AcceptanceModalProps> = ({
             setErrors(["Invalid cashout data. Please try again."]);
             return;
         }
+        const cashoutUuid = activeCashout.uuid;
 
-        try {
-            setLoading(true);
+        void runExclusive(async () => {
             setMessage("");
             setErrors([]);
-            const [status, response] = await makeRequest({
-                url: "loan-acceptance-otp-confirm",
-                method: "POST",
-                data: { otp, id: activeCashout.uuid } as any,
-            });
-            if ([200, 201].includes(status)) {
-                setMessage("OTP confirmed successfully.");
-                onClose();
+            const result = await confirmCashoutOtp({ cashoutUuid, otp: trimmedOtp });
+            if (result.success) {
+                setConfirmed(true);
+                onConfirmed?.();
             } else {
-                setMessage(response?.message || "Failed to confirm OTP");
-                setErrors(response?.errors || []);
+                setErrors([
+                    result.message || "Failed to confirm OTP",
+                    ...(result.errors || []),
+                    ...(result.networkError
+                        ? []
+                        : ["Check the code and try again, or resend a new OTP."]),
+                ]);
             }
-        } catch (error) {
-            console.error("OTP confirm error:", error);
-            setMessage("Failed to confirm OTP. Try again.");
-        } finally {
-            setLoading(false);
-        }
+        });
     };
 
+    const handleClose = () => {
+        if (loading) return;
+        if (confirmed) {
+            onSend?.();
+        }
+        onClose();
+    };
+
+    const resendDisabled = loading || resendCooldown > 0;
+
     return (
-        <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+        <Modal visible={visible} transparent animationType="slide" onRequestClose={handleClose}>
             <KeyboardAvoidingView
                 style={{ flex: 1 }}
                 behavior={Platform.OS === "ios" ? "padding" : "height"}
@@ -152,45 +212,82 @@ const AcceptanceModal: React.FC<AcceptanceModalProps> = ({
                     >
                         <View style={styles.modalContent}>
                             <View style={styles.titleSection}>
-                                <Text style={styles.modalTitle}>Confirm Cashout</Text>
+                                <Text style={styles.modalTitle}>
+                                    {confirmed ? confirmedTitle : "Confirm Cashout"}
+                                </Text>
                             </View>
                             <View style={styles.contentSection}>
                                 <Text>Cashout amount: {amount} KES</Text>
-                                <Text style={{}}>Payable: {activeCashout?.repayment_amount || "---"} KES</Text>
-                                {loading && <ActivityIndicator size="small" color="#0f766e" style={{ marginVertical: 10 }} />}
-                                {message ? <Text style={styles.message}>{message}</Text> : null}
-                                {errors?.map((err, idx) => (
-                                    <Text key={idx} style={{ color: "red", marginBottom: 2 }}>{err}</Text>
-                                ))}
+                                <Text>Payable: {activeCashout?.repayment_amount || "---"} KES</Text>
 
-                                <TextInput
-                                    style={styles.input}
-                                    placeholder="Enter OTP"
-                                    value={otp}
-                                    onChangeText={setOtp}
-                                    keyboardType="numeric"
-                                    maxLength={6}
-                                />
+                                {confirmed ? (
+                                    <View style={styles.successBox}>
+                                        <MaterialIcons name="check-circle" size={40} color={colors.successDark} />
+                                        <Text style={styles.successMessage}>
+                                            {getCashoutConfirmedMessage(cashoutType, phone)}
+                                        </Text>
+                                    </View>
+                                ) : (
+                                    <>
+                                        {loading && <ActivityIndicator size="small" color={colors.primary} style={{ marginVertical: 10 }} />}
+                                        {message ? <Text style={styles.message}>{message}</Text> : null}
+                                        {errors.map((err, idx) => (
+                                            <Text key={idx} style={styles.errorText}>{err}</Text>
+                                        ))}
 
-                                <TouchableOpacity onPress={handleRequestOtp}>
-                                    <Text style={styles.resendLink}>Resend OTP</Text>
-                                </TouchableOpacity>
+                                        <TextInput
+                                            style={styles.input}
+                                            placeholder="Enter OTP"
+                                            value={otp}
+                                            onChangeText={(value) => setOtp(value.replace(/\D/g, ""))}
+                                            keyboardType="number-pad"
+                                            maxLength={6}
+                                            editable={!loading}
+                                        />
+
+                                        <TouchableOpacity onPress={() => handleRequestOtp()} disabled={resendDisabled}>
+                                            <Text style={[styles.resendLink, resendDisabled && styles.resendLinkDisabled]}>
+                                                {resendCooldown > 0
+                                                    ? `Resend OTP in ${resendCooldown}s`
+                                                    : otpSent
+                                                      ? "Resend OTP"
+                                                      : "Send OTP"}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    </>
+                                )}
 
                                 <View style={styles.modalActions}>
-                                    <TouchableOpacity
-                                        style={[styles.cancelButton, { backgroundColor: "gray" }]}
-                                        onPress={onClose}
-                                    >
-                                        <Text style={styles.modalButtonText} numberOfLines={1}>Cancel</Text>
-                                    </TouchableOpacity>
+                                    {confirmed ? (
+                                        <TouchableOpacity
+                                            style={[styles.modalButton, { backgroundColor: colors.primary }]}
+                                            onPress={handleClose}
+                                        >
+                                            <Text style={styles.modalButtonText} numberOfLines={1}>Done</Text>
+                                        </TouchableOpacity>
+                                    ) : (
+                                        <>
+                                            <TouchableOpacity
+                                                style={[styles.cancelButton, { backgroundColor: "gray" }, loading && styles.buttonDisabled]}
+                                                onPress={handleClose}
+                                                disabled={loading}
+                                            >
+                                                <Text style={styles.modalButtonText} numberOfLines={1}>Cancel</Text>
+                                            </TouchableOpacity>
 
-                                    <TouchableOpacity
-                                        style={[styles.modalButton, { backgroundColor: "#0f766e" }]}
-                                        onPress={handleConfirmOtp}
-                                        disabled={!otp}
-                                    >
-                                        <Text style={styles.modalButtonText} numberOfLines={1}>Confirm OTP</Text>
-                                    </TouchableOpacity>
+                                            <TouchableOpacity
+                                                style={[
+                                                    styles.modalButton,
+                                                    { backgroundColor: colors.primary },
+                                                    (loading || otp.length !== 6) && styles.buttonDisabled,
+                                                ]}
+                                                onPress={handleConfirmOtp}
+                                                disabled={loading || otp.length !== 6}
+                                            >
+                                                <Text style={styles.modalButtonText} numberOfLines={1}>Confirm OTP</Text>
+                                            </TouchableOpacity>
+                                        </>
+                                    )}
                                 </View>
                             </View>
                         </View>
@@ -218,7 +315,7 @@ const styles = StyleSheet.create({
     },
     titleSection: {
         width: "100%",
-        backgroundColor: "#0f766e",
+        backgroundColor: colors.primary,
         paddingVertical: 20,
         paddingHorizontal: 20,
         borderTopLeftRadius: 12,
@@ -247,12 +344,36 @@ const styles = StyleSheet.create({
         marginTop: 8,
         marginBottom: 8,
     },
+    errorText: {
+        color: "#dc2626",
+        marginBottom: 2,
+    },
     resendLink: {
         fontSize: 13,
-        color: "#0f766e",
+        color: colors.primary,
         marginBottom: 16,
         textAlign: "right",
         textDecorationLine: "underline",
+    },
+    resendLinkDisabled: {
+        color: colors.textMuted,
+        textDecorationLine: "none",
+    },
+    successBox: {
+        alignItems: "center",
+        backgroundColor: "#F0FDF4",
+        borderColor: "#BBF7D0",
+        borderWidth: 1,
+        borderRadius: 12,
+        padding: 16,
+        marginTop: 16,
+    },
+    successMessage: {
+        fontSize: 15,
+        color: "#15803D",
+        textAlign: "center",
+        marginTop: 8,
+        lineHeight: 21,
     },
     modalActions: {
         flexDirection: "row",
@@ -272,6 +393,9 @@ const styles = StyleSheet.create({
         paddingVertical: 8,
         borderRadius: 8,
         alignItems: "center",
+    },
+    buttonDisabled: {
+        opacity: 0.55,
     },
     modalButtonText: {
         color: "#fff",

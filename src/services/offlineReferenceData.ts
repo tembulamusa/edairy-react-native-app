@@ -22,8 +22,16 @@ import {
     saveTransporters,
 } from "./offlineDatabase";
 import { referenceDataLimitParams } from "../utils/referenceDataFetch";
-import { filterRouteCentersForRoute } from "../utils/route";
+import {
+    filterRouteCentersForRoute,
+    findRouteById,
+    getRouteLinkageId,
+    getRouteMatchIds,
+} from "../utils/route";
 import { checkConnectivity } from "./connectivity";
+
+/** Direct API path for route center reference data. */
+export const ROUTE_CENTERS_API_PATH = "route-centers";
 
 export type MemberKilosReferenceDataInput = {
     transporters?: any[];
@@ -127,6 +135,8 @@ export async function cacheRouteCentersForOffline(
 type FetchRouteCentersOptions = {
     logContext?: string;
     preferOnline?: boolean;
+    route?: any | null;
+    routes?: any[];
 };
 
 /** Load route centers for one route only (API when online, SQLite when offline). */
@@ -137,17 +147,20 @@ export async function fetchRouteCentersForRoute(
     const logContext = options.logContext ?? "RouteCenters";
     const preferOnline = options.preferOnline ?? true;
     const online = preferOnline && (await checkConnectivity());
+    const route = options.route ?? findRouteById(options.routes, routeId);
+    const matchIds = getRouteMatchIds(routeId, route);
+    const apiRouteId = getRouteLinkageId(route) ?? routeId;
 
     let centers: any[] = [];
 
     if (online) {
-        await clearSpecificCommonDataCache("route-centers");
+        await clearSpecificCommonDataCache(ROUTE_CENTERS_API_PATH);
 
         const response = await fetchCommonData({
-            name: "route-centers",
+            name: ROUTE_CENTERS_API_PATH,
             cachable: false,
             direct: true,
-            params: { route_id: routeId },
+            params: { route_id: apiRouteId },
             logContext,
         });
 
@@ -155,16 +168,21 @@ export async function fetchRouteCentersForRoute(
 
         if (centers.length > 0) {
             try {
-                await saveRouteCentersForRoute(routeId, centers);
+                await saveRouteCentersForRoute(apiRouteId, centers);
             } catch (error) {
                 console.warn(`[${logContext}] Failed to cache route centers:`, error);
             }
         }
-    } else {
-        centers = await getRouteCenters(routeId);
     }
 
-    return filterRouteCentersForRoute(centers, routeId);
+    if (centers.length === 0) {
+        centers =
+            matchIds.length > 0
+                ? await getRouteCenters(matchIds)
+                : await getRouteCenters(routeId);
+    }
+
+    return filterRouteCentersForRoute(centers, routeId, route);
 }
 
 async function clearMemberKilosFetchCaches(): Promise<void> {
@@ -173,13 +191,14 @@ async function clearMemberKilosFetchCaches(): Promise<void> {
         clearSpecificCommonDataCache("milk-delivery-cans"),
         clearSpecificCommonDataCache("milk-cans"),
         clearSpecificCommonDataCache("measuring_cans"),
-        clearSpecificCommonDataCache("route-centers"),
+        clearSpecificCommonDataCache(ROUTE_CENTERS_API_PATH),
         clearSpecificCommonDataCache("centers"),
     ]);
 }
 
 type RefreshOptions = {
     logContext?: string;
+    onStep?: (step: { key: string; label: string }) => void | Promise<void>;
 };
 
 /**
@@ -192,17 +211,20 @@ export async function refreshMemberKilosReferenceDataFromServer(
     options: RefreshOptions = {}
 ): Promise<MemberKilosReferenceData> {
     const logContext = options.logContext ?? "MemberKilosReference";
+    const onStep = options.onStep;
     const limitParams = referenceDataLimitParams();
     const fetchOptions = {
         cachable: false as const,
         direct: true,
         logContext,
+        strict: true,
         params: limitParams,
     };
 
     await clearMemberKilosFetchCaches();
     await initDatabase();
 
+    await onStep?.({ key: "transporters", label: "Updating transporters…" });
     const transporters = ensureRecordArray(
         await fetchCommonData({ name: "transporters", ...fetchOptions })
     );
@@ -211,6 +233,7 @@ export async function refreshMemberKilosReferenceDataFromServer(
         console.log(`[REF-DATA] Saved ${transporters.length} transporters to SQLite`);
     }
 
+    await onStep?.({ key: "routes", label: "Updating routes…" });
     const routes = ensureRecordArray(
         await fetchCommonData({ name: "routes", ...fetchOptions })
     );
@@ -219,6 +242,7 @@ export async function refreshMemberKilosReferenceDataFromServer(
         console.log(`[REF-DATA] Saved ${routes.length} routes to SQLite`);
     }
 
+    await onStep?.({ key: "shifts", label: "Updating shifts…" });
     const shifts = ensureRecordArray(
         await fetchCommonData({ name: "milk-delivery-shifts", ...fetchOptions })
     );
@@ -227,6 +251,7 @@ export async function refreshMemberKilosReferenceDataFromServer(
         console.log(`[REF-DATA] Saved ${shifts.length} shifts to SQLite`);
     }
 
+    await onStep?.({ key: "members", label: "Updating members…" });
     const members = ensureRecordArray(
         await fetchCommonData({ name: "members", ...fetchOptions })
     );
@@ -235,6 +260,7 @@ export async function refreshMemberKilosReferenceDataFromServer(
         console.log(`[REF-DATA] Saved ${members.length} members to SQLite`);
     }
 
+    await onStep?.({ key: "cans", label: "Updating cans…" });
     const cans = ensureRecordArray(
         await fetchCommonData({ name: "milk-cans", ...fetchOptions })
     );
@@ -243,8 +269,9 @@ export async function refreshMemberKilosReferenceDataFromServer(
         console.log(`[REF-DATA] Saved ${cans.length} milk cans to SQLite`);
     }
 
+    await onStep?.({ key: "route_centers", label: "Updating route centers…" });
     const routeCenters = ensureRecordArray(
-        await fetchCommonData({ name: "route-centers", ...fetchOptions })
+        await fetchCommonData({ name: ROUTE_CENTERS_API_PATH, ...fetchOptions })
     );
     if (routeCenters.length > 0) {
         await saveAllRouteCenters(routeCenters);
@@ -256,15 +283,14 @@ export async function refreshMemberKilosReferenceDataFromServer(
 }
 
 /** Pull latest Member Kilos reference data from the API into SQLite. */
-export async function syncMemberKilosReferenceDataFromServer(): Promise<boolean> {
-    try {
-        await refreshMemberKilosReferenceDataFromServer({
-            logContext: "OfflineReferenceSync",
-        });
-        console.log("[REF-SYNC] Reference data synced from server");
-        return true;
-    } catch (error) {
-        console.error("[REF-SYNC] Failed to sync reference data:", error);
-        return false;
-    }
+export async function syncMemberKilosReferenceDataFromServer(options?: {
+    logContext?: string;
+    onStep?: (step: { key: string; label: string }) => void | Promise<void>;
+}): Promise<boolean> {
+    await refreshMemberKilosReferenceDataFromServer({
+        logContext: options?.logContext ?? "OfflineReferenceSync",
+        onStep: options?.onStep,
+    });
+    console.log("[REF-SYNC] Reference data synced from server");
+    return true;
 }

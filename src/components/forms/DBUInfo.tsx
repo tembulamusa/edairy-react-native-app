@@ -6,7 +6,6 @@ import {
     TouchableOpacity,
     StyleSheet,
     ScrollView,
-    Alert,
     KeyboardAvoidingView,
     Platform,
     ActivityIndicator,
@@ -14,15 +13,26 @@ import {
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import DropDownPicker from "react-native-dropdown-picker";
 import { globalStyles, getDropdownPickerModalProps } from "../../styles";
-import fetchCommonData from "../utils/fetchCommonData";
 import { renderDropdownItem } from "../../assets/styles/all";
 import { useFocusEffect } from "@react-navigation/native";
-import { fetchRouteCentersForRoute } from "../../services/offlineReferenceData";
+import ReferenceDataMissingBanner from "../ReferenceDataMissingBanner";
+import { CORE_DATA_SETTINGS_MESSAGE } from "../../services/coreData";
+import { initDatabase } from "../../services/offlineDatabase";
+import { showRegistrationErrorAlert } from "../../utils/registrationAlert";
 import {
-    getRouteCenterDisplayName,
+    fetchRouteCentersForRoute,
+    hasMemberKilosReferenceData,
+    loadMemberKilosReferenceDataFromSQLite,
+} from "../../services/offlineReferenceData";
+import {
+    autoSelectRouteForTransporter,
     getRouteName,
+    getRouteCenterDisplayName,
+    filterRouteCentersForRoute,
     toRouteCenterDropdownItems,
     toRouteDropdownItems,
+    findRouteById,
+    getRouteLinkageId,
 } from "../../utils/route";
 import { resolveDropDownPickerValue } from "../../utils/dropdownItems";
 import type { MemberFarmInfo } from "../../types/memberRegistration";
@@ -37,7 +47,9 @@ const DBUInfoForm: React.FC<DBUInfoFormProps> = ({ onNext, onPrevious, initialDa
     const memberNoInputRef = useRef<TextInput>(null);
     const [dataLoaded, setDataLoaded] = useState(false);
     const [loadingCenters, setLoadingCenters] = useState(false);
+    const [referenceDataMissing, setReferenceDataMissing] = useState(false);
     const [routes, setRoutes] = useState<any[]>([]);
+    const [allRouteCenters, setAllRouteCenters] = useState<any[]>([]);
 
     const [routeOpen, setRouteOpen] = useState(false);
     const [routeValue, setRouteValue] = useState<number | null>(
@@ -65,105 +77,169 @@ const DBUInfoForm: React.FC<DBUInfoFormProps> = ({ onNext, onPrevious, initialDa
         setForm((prev) => ({ ...prev, [field]: value }));
     };
 
-    const loadRouteCenters = useCallback(async (routeId: number) => {
-        setLoadingCenters(true);
-        try {
-            const centers = await fetchRouteCentersForRoute(routeId, {
-                logContext: "MemberRegistration",
-            });
-            setRouteCenters(centers);
-            setCenterItems(toRouteCenterDropdownItems(centers));
+    const applyCentersForRoute = useCallback(
+        async (routeId: number | null, centersSource?: any[], routeList?: any[]) => {
+            if (routeId == null) {
+                setRouteCenters([]);
+                setCenterItems([]);
+                setCenterValue(null);
+                return;
+            }
 
-            if (centers.length === 1) {
-                const onlyCenter = centers[0];
-                setCenterValue(onlyCenter.id);
+            setLoadingCenters(true);
+            try {
+                const selectedRoute = findRouteById(routeList ?? routes, routeId);
+                const source = centersSource ?? allRouteCenters;
+                let centers = filterRouteCentersForRoute(source, routeId, selectedRoute);
+
+                if (centers.length === 0) {
+                    const fetched = await fetchRouteCentersForRoute(routeId, {
+                        logContext: "MemberRegistration",
+                        route: selectedRoute,
+                        routes: routeList ?? routes,
+                    });
+                    if (fetched.length > 0) {
+                        centers = fetched;
+                        setAllRouteCenters((prev) => {
+                            const byId = new Map<number, any>();
+                            for (const center of prev) {
+                                if (center?.id != null) {
+                                    byId.set(center.id, center);
+                                }
+                            }
+                            for (const center of fetched) {
+                                if (center?.id != null) {
+                                    byId.set(center.id, center);
+                                }
+                            }
+                            return Array.from(byId.values());
+                        });
+                    }
+                }
+
+                setRouteCenters(centers);
+                setCenterItems(toRouteCenterDropdownItems(centers));
+                setCenterValue(null);
                 setForm((prev) => ({
                     ...prev,
-                    center_id: String(onlyCenter.id),
-                    center_name: getRouteCenterDisplayName(onlyCenter),
+                    center_id: "",
+                    center_name: "",
                 }));
+
+                if (centers.length === 1) {
+                    const onlyCenter = centers[0];
+                    setCenterValue(onlyCenter.id);
+                    setForm((prev) => ({
+                        ...prev,
+                        center_id: String(onlyCenter.id),
+                        center_name: getRouteCenterDisplayName(onlyCenter),
+                    }));
+                }
+            } catch {
+                setRouteCenters([]);
+                setCenterItems([]);
+            } finally {
+                setLoadingCenters(false);
             }
-        } catch {
-            setRouteCenters([]);
-            setCenterItems([]);
-        } finally {
-            setLoadingCenters(false);
-        }
-    }, []);
+        },
+        [allRouteCenters, routes]
+    );
 
     const handleRouteSelect = useCallback(
         (routeId: number | null) => {
             const numericRouteId =
                 routeId == null || !Number.isFinite(Number(routeId)) ? null : Number(routeId);
+            const selectedRoute = findRouteById(routes, numericRouteId);
+            const linkageRouteId = getRouteLinkageId(selectedRoute) ?? numericRouteId;
 
             setRouteValue(numericRouteId);
-            setCenterValue(null);
-            setCenterItems([]);
-            setRouteCenters([]);
             setForm((prev) => ({
                 ...prev,
                 center_id: "",
                 center_name: "",
-                route_id: numericRouteId != null ? String(numericRouteId) : "",
-                route_name:
-                    numericRouteId != null
-                        ? getRouteName(routes.find((route) => route.id === numericRouteId))
-                        : "",
+                route_id: linkageRouteId != null ? String(linkageRouteId) : "",
+                route_name: getRouteName(selectedRoute),
             }));
 
-            if (numericRouteId == null) {
-                return;
-            }
-
-            loadRouteCenters(numericRouteId);
+            void applyCentersForRoute(numericRouteId);
         },
-        [routes, loadRouteCenters]
+        [routes, applyCentersForRoute]
     );
 
     useEffect(() => {
         const loadCommonData = async () => {
             try {
-                const storedUser = await AsyncStorage.getItem("user");
-                const userData = storedUser ? JSON.parse(storedUser) : null;
+                await initDatabase();
 
-                const [routesData, transporters] = await Promise.all([
-                    fetchCommonData({ name: "routes" }),
-                    userData ? fetchCommonData({ name: "transporters", cachable: false }) : Promise.resolve([]),
-                ]);
+                const referenceData = await loadMemberKilosReferenceDataFromSQLite();
+                if (!hasMemberKilosReferenceData(referenceData)) {
+                    setReferenceDataMissing(true);
+                    setRoutes([]);
+                    setRouteItems([]);
+                    setAllRouteCenters([]);
+                    setDataLoaded(true);
+                    return;
+                }
 
-                const routeList = Array.isArray(routesData) ? routesData : [];
+                setReferenceDataMissing(false);
+
+                const routeList = referenceData.routes || [];
+                const routeCenters = referenceData.routeCenters || [];
                 setRoutes(routeList);
                 setRouteItems(toRouteDropdownItems(routeList));
+                setAllRouteCenters(routeCenters);
 
                 const initialRouteId =
                     routeValue ??
                     (initialData?.route_id ? parseInt(initialData.route_id, 10) : null);
 
                 if (initialRouteId) {
-                    const matchedRoute = routeList.find((route) => route.id === initialRouteId);
+                    const matchedRoute = findRouteById(routeList, initialRouteId);
                     if (matchedRoute) {
+                        const dropdownValue = getRouteLinkageId(matchedRoute) ?? initialRouteId;
+                        setRouteValue(dropdownValue);
                         setForm((prev) => ({
                             ...prev,
-                            route_id: String(initialRouteId),
+                            route_id: String(getRouteLinkageId(matchedRoute) ?? dropdownValue),
                             route_name: getRouteName(matchedRoute),
                         }));
+                        await applyCentersForRoute(dropdownValue, routeCenters, routeList);
                     }
                 }
 
-                if (userData?.user_groups?.includes("transporter") && userData.member_id && transporters) {
-                    const matchedTransporter = (transporters || []).find(
-                        (t: any) => t.member_id === userData.member_id
+                const storedUser = await AsyncStorage.getItem("user");
+                const userData = storedUser ? JSON.parse(storedUser) : null;
+
+                if (
+                    userData?.user_groups?.includes("transporter") &&
+                    userData.member_id &&
+                    referenceData.transporters?.length
+                ) {
+                    const matchedTransporter = referenceData.transporters.find(
+                        (transporter: any) =>
+                            Number(transporter.member_id) === Number(userData.member_id)
                     );
-                    if (matchedTransporter?.route_id) {
-                        handleRouteSelect(matchedTransporter.route_id);
+                    if (matchedTransporter) {
+                        const autoRouteId = autoSelectRouteForTransporter(
+                            matchedTransporter,
+                            routeList,
+                            setRouteValue
+                        );
+                        if (autoRouteId != null) {
+                            const matchedRoute = findRouteById(routeList, autoRouteId);
+                            setForm((prev) => ({
+                                ...prev,
+                                route_id: String(getRouteLinkageId(matchedRoute) ?? autoRouteId),
+                                route_name: getRouteName(matchedRoute),
+                            }));
+                            await applyCentersForRoute(autoRouteId, routeCenters, routeList);
+                        }
                     }
-                } else if (routeValue) {
-                    await loadRouteCenters(routeValue);
                 }
 
                 setDataLoaded(true);
             } catch (err) {
-                Alert.alert("Error", `Failed to load common data ${JSON.stringify(err)}`);
+                showRegistrationErrorAlert("Error", `Failed to load reference data ${JSON.stringify(err)}`);
                 setDataLoaded(true);
             }
         };
@@ -183,13 +259,16 @@ const DBUInfoForm: React.FC<DBUInfoFormProps> = ({ onNext, onPrevious, initialDa
 
     const handleNext = () => {
         if (!routeValue || !form.number_of_cows || !form.member_no) {
-            Alert.alert("Missing Fields", "Please fill route, member number, and number of cows.");
+            showRegistrationErrorAlert(
+                "Missing Fields",
+                "Please fill route, member number, and number of cows."
+            );
             return;
         }
 
         onNext({
             ...form,
-            route_id: String(routeValue),
+            route_id: String(getRouteLinkageId(findRouteById(routes, routeValue)) ?? routeValue),
             center_id: centerValue != null ? String(centerValue) : "",
         });
     };
@@ -207,6 +286,11 @@ const DBUInfoForm: React.FC<DBUInfoFormProps> = ({ onNext, onPrevious, initialDa
             >
                 <Text style={globalStyles.pageTitle}>Member Registration</Text>
                 <Text style={globalStyles.pageSubTitle}>Farm & Route</Text>
+
+                <ReferenceDataMissingBanner
+                    visible={referenceDataMissing}
+                    message={CORE_DATA_SETTINGS_MESSAGE}
+                />
 
                 <View style={styles.dropdownCol}>
                     <Text style={globalStyles.label}>
@@ -226,6 +310,7 @@ const DBUInfoForm: React.FC<DBUInfoFormProps> = ({ onNext, onPrevious, initialDa
                         placeholder="Select route"
                         searchable
                         searchPlaceholder="Search route..."
+                        disabled={referenceDataMissing}
                         renderListItem={renderDropdownItem}
                         style={globalStyles.basedropdown}
                         dropDownContainerStyle={[
@@ -240,7 +325,7 @@ const DBUInfoForm: React.FC<DBUInfoFormProps> = ({ onNext, onPrevious, initialDa
                 <View style={styles.dropdownCol}>
                     <Text style={globalStyles.label}>Collection Center</Text>
                     {loadingCenters ? (
-                        <ActivityIndicator size="small" color="#009688" style={{ marginVertical: 12 }} />
+                        <ActivityIndicator size="small" color="#1E88E5" style={{ marginVertical: 12 }} />
                     ) : (
                         <DropDownPicker
                             {...getDropdownPickerModalProps("Select route center")}
@@ -313,7 +398,7 @@ const DBUInfoForm: React.FC<DBUInfoFormProps> = ({ onNext, onPrevious, initialDa
 
                 <View style={globalStyles.navRow}>
                     <TouchableOpacity style={globalStyles.navButtonOutline} onPress={onPrevious}>
-                        <Text style={[globalStyles.navButtonText, { color: "#009688" }]}>← Previous</Text>
+                        <Text style={globalStyles.navButtonTextOutline}>← Previous</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={globalStyles.navButtonFilled} onPress={handleNext}>
                         <Text style={globalStyles.navButtonText}>Next →</Text>

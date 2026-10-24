@@ -1,16 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   Animated,
-  Dimensions,
   TouchableOpacity,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useConnectivity } from '../context/ConnectivityContext';
-
-const { width } = Dimensions.get('window');
 
 const ConnectivityToast: React.FC = () => {
   const { isConnected, isInternetReachable, connectionType } = useConnectivity();
@@ -19,26 +16,33 @@ const ConnectivityToast: React.FC = () => {
   const [toastType, setToastType] = useState<'offline' | 'online'>('offline');
   const [fadeAnim] = useState(new Animated.Value(0));
   const [slideAnim] = useState(new Animated.Value(-100));
+  const wasOfflineRef = useRef(false);
 
   useEffect(() => {
     const isOnline = isConnected && isInternetReachable;
-    
+
     if (!isOnline) {
-      // Going offline
-      setToastMessage('You are offline — you can keep working');
+      wasOfflineRef.current = true;
+      setToastMessage('You are offline - you can keep working');
       setToastType('offline');
       setShowToast(true);
-    } else if (showToast && toastType === 'offline') {
-      // Coming back online
-      setToastMessage(`You're back online! (${connectionType})`);
-      setToastType('online');
-      setShowToast(true);
-      
-      // Auto-hide after 3 seconds
-      setTimeout(() => {
-        setShowToast(false);
-      }, 3000);
+      return;
     }
+
+    if (!wasOfflineRef.current) {
+      return;
+    }
+
+    wasOfflineRef.current = false;
+    setToastMessage(`You're back online! (${connectionType})`);
+    setToastType('online');
+    setShowToast(true);
+
+    const timer = setTimeout(() => {
+      setShowToast(false);
+    }, 3000);
+
+    return () => clearTimeout(timer);
   }, [isConnected, isInternetReachable, connectionType]);
 
   useEffect(() => {
@@ -69,34 +73,33 @@ const ConnectivityToast: React.FC = () => {
         }),
       ]).start();
     }
-  }, [showToast]);
+  }, [showToast, fadeAnim, slideAnim]);
 
-  const getToastStyle = () => {
-    return {
-      backgroundColor: toastType === 'online' ? '#16a34a' : '#dc2626',
-    };
-  };
+  if (!showToast) {
+    return null;
+  }
 
-  const getIcon = () => {
-    return toastType === 'online' ? 'wifi' : 'wifi-off';
-  };
-
-  if (!showToast) return null;
+  const backgroundColor = toastType === 'online' ? '#16a34a' : '#dc2626';
 
   return (
     <Animated.View
       style={[
-        styles.toast,
-        getToastStyle(),
+        styles.banner,
         {
           opacity: fadeAnim,
           transform: [{ translateY: slideAnim }],
+          backgroundColor,
         },
       ]}
     >
-      <View style={styles.toastContent}>
-        <Icon name={getIcon()} size={20} color="#ffffff" />
-        <Text style={styles.toastText}>{toastMessage}</Text>
+      <View style={styles.bannerContent}>
+        <Icon
+          name={toastType === 'online' ? 'wifi' : 'wifi-off'}
+          size={20}
+          color="#ffffff"
+          style={styles.icon}
+        />
+        <Text style={styles.bannerText}>{toastMessage}</Text>
         {toastType === 'online' && (
           <TouchableOpacity
             style={styles.dismissButton}
@@ -111,14 +114,11 @@ const ConnectivityToast: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  toast: {
+  banner: {
     position: 'absolute',
-    top: 60, // Below status bar
-    left: 16,
-    right: 16,
-    borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
+    top: 0,
+    left: 0,
+    right: 0,
     zIndex: 1000,
     elevation: 10,
     shadowColor: '#000',
@@ -129,19 +129,24 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.25,
     shadowRadius: 3.84,
   },
-  toastContent: {
+  bannerContent: {
     flexDirection: 'row',
     alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
   },
-  toastText: {
+  icon: {
+    marginRight: 8,
+  },
+  bannerText: {
     color: '#ffffff',
     fontSize: 14,
     fontWeight: '600',
-    marginLeft: 8,
     flex: 1,
   },
   dismissButton: {
     padding: 4,
+    marginLeft: 8,
   },
 });
 

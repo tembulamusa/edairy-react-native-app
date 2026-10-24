@@ -170,12 +170,11 @@ export function sanitizePersonalForMemberType(
         return personal;
     }
 
+    // Last name and gender are kept for every member type (required by the API).
     return {
         ...personal,
-        last_name: "",
         other_names: "",
         id_no: "",
-        gender: "",
         marital_status: "",
         date_of_birth: "",
         id_date_of_issue: "",
@@ -187,15 +186,9 @@ export function sanitizePhotosForMemberType(
     photos: MemberPhotoUploads,
     memberTypeName?: string
 ): MemberPhotoUploads {
-    if (isIndividualMemberType(memberTypeName)) {
-        return photos;
-    }
-
-    return {
-        id_front_photo: null,
-        id_back_photo: null,
-        passport_photo: photos.passport_photo,
-    };
+    // ID front/back and passport are optional for every member type; send whatever was taken.
+    void memberTypeName;
+    return photos;
 }
 
 export function sanitizeNextOfKinsForMemberType(

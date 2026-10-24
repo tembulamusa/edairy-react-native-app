@@ -22,14 +22,15 @@ const NON_INDIVIDUAL_KEYWORDS = [
     "ltd",
 ];
 
-/** True when the member type is a person (e.g. Individual) — uses first + last name. */
+/**
+ * True when the member type is a person (Individual, Ordinary, Farmer, …) — uses first + last name,
+ * ID number and ID photos. Only types that name an organisation (school, company, group, …) are not.
+ */
 export function isIndividualMemberType(memberTypeName?: string): boolean {
     if (!memberTypeName) return true;
     const normalized = memberTypeName.trim().toLowerCase();
-    if (NON_INDIVIDUAL_KEYWORDS.some((keyword) => normalized.includes(keyword))) {
-        return false;
-    }
-    return normalized.includes("individual") || normalized === "farmer";
+    const words = normalized.split(/[^a-z-]+/).filter(Boolean);
+    return !NON_INDIVIDUAL_KEYWORDS.some((keyword) => words.includes(keyword));
 }
 
 export function getMemberPrimaryNameLabel(memberTypeName?: string): string {

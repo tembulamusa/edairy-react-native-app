@@ -6,6 +6,7 @@ import React, {
     useRef,
     ReactNode,
 } from "react";
+import { Alert } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo from "@react-native-community/netinfo";
 import jwtDecode from "jwt-decode";
@@ -15,6 +16,11 @@ import {
     loadUserProfileFromAsyncStorage,
     saveUserProfileToAsyncStorage,
 } from "./utils/userProfileStorage";
+import {
+    clearMemoryAuthToken,
+    onAuthSessionInvalid,
+    setMemoryAuthToken,
+} from "./services/authTokenStore";
 
 interface AuthContextType {
     userToken: string | null;
@@ -46,12 +52,28 @@ async function isDeviceOnline(): Promise<boolean> {
     return state.isConnected === true && state.isInternetReachable !== false;
 }
 
+/**
+ * Opaque API tokens (e.g. Django REST Token) are not JWTs — treat them as
+ * valid session tokens. Only JWTs with an `exp` claim can be "expired".
+ */
 function isTokenExpired(token: string): boolean {
     try {
         const decoded = jwtDecode<DecodedToken>(token);
+        if (typeof decoded.exp !== "number") {
+            return false;
+        }
         return decoded.exp * 1000 <= Date.now();
     } catch {
+        return false;
+    }
+}
+
+function isDecodableJwt(token: string): boolean {
+    try {
+        jwtDecode<DecodedToken>(token);
         return true;
+    } catch {
+        return false;
     }
 }
 
@@ -89,6 +111,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     const logout = async (options?: { navigate?: boolean }) => {
         console.log("AuthContext logout called");
         clearExpiryTimer();
+        clearMemoryAuthToken();
 
         await AsyncStorage.multiRemove([
             "token",
@@ -97,6 +120,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         ]);
 
         await AsyncStorage.removeItem("@edairyApp:user_phone_number");
+        await AsyncStorage.multiRemove(["@edairyApp:account_type", "@edairyApp:member_profile"]);
 
         setUserToken(null);
         offlineSessionRef.current = false;
@@ -195,13 +219,26 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     };
 
     const scheduleTokenExpiry = (token: string) => {
+        clearExpiryTimer();
+
         if (offlineSessionRef.current) {
             console.log("[AUTH] Offline session — skipping JWT expiry logout");
             return;
         }
 
+        if (!isDecodableJwt(token)) {
+            // Django REST Token / opaque session keys are valid — never logout for them.
+            console.log("[AUTH] Non-JWT session token — skipping expiry timer");
+            return;
+        }
+
         try {
             const decoded = jwtDecode<DecodedToken>(token);
+            if (typeof decoded.exp !== "number") {
+                console.log("[AUTH] JWT has no exp — keeping session without timer");
+                return;
+            }
+
             const exp = decoded.exp * 1000;
             const now = Date.now();
 
@@ -218,10 +255,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
                 void handleExpiredTokenWhileActive();
             }, timeout);
         } catch (err) {
-            console.warn("⚠️ Invalid token or decode error", err);
-            if (!offlineSessionRef.current) {
-                void handleExpiredTokenWhileActive();
-            }
+            console.warn("[AUTH] Token decode error — keeping session", err);
         }
     };
 
@@ -232,6 +266,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         const offlineSession = options?.offlineSession === true;
         offlineSessionRef.current = offlineSession;
 
+        // Memory first so sync/API can read the token before AsyncStorage settles.
+        setMemoryAuthToken(token);
         await AsyncStorage.setItem("token", token);
         if (offlineSession) {
             await AsyncStorage.setItem(OFFLINE_SESSION_KEY, "1");
@@ -240,10 +276,13 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         }
 
         setUserToken(token);
+        userTokenRef.current = token;
 
         const storedUser = await loadUserProfileFromAsyncStorage();
         await saveUserProfileToAsyncStorage(
-            storedUser ? { ...storedUser, ...{ token } } : { token },
+            storedUser
+                ? { ...storedUser, token, access_token: token }
+                : { token, access_token: token },
             token
         );
 
@@ -266,7 +305,9 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
                 if (token) {
                     offlineSessionRef.current = offlineSessionFlag === "1";
+                    setMemoryAuthToken(token);
                     setUserToken(token);
+                    userTokenRef.current = token;
 
                     const storedUser = await loadUserProfileFromAsyncStorage();
                     if (
@@ -303,6 +344,28 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         loadToken();
 
         return () => clearExpiryTimer();
+    }, []);
+
+    const sessionInvalidAlertOpenRef = useRef(false);
+
+    useEffect(() => {
+        return onAuthSessionInvalid((message) => {
+            if (sessionInvalidAlertOpenRef.current || !userTokenRef.current) {
+                return;
+            }
+            sessionInvalidAlertOpenRef.current = true;
+            Alert.alert("Sign in again", message, [
+                {
+                    text: "Sign in",
+                    onPress: () => {
+                        sessionInvalidAlertOpenRef.current = false;
+                        void logout({ navigate: true });
+                    },
+                },
+            ], { cancelable: false });
+        });
+        // logout only touches refs/state setters, so the first instance stays valid.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     return (

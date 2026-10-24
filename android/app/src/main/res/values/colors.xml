@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="splash_background">#26A69A</color>
-    <color name="loading_background">#26A69A</color>
+    <!-- Matches src/theme/designTokens.ts colors.primary -->
+    <color name="splash_background">#1E88E5</color>
+    <color name="loading_background">#1E88E5</color>
 </resources>

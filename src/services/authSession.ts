@@ -18,26 +18,66 @@ import {
     normalizeEmail,
 } from "../utils/loginCredentials";
 import { saveUserProfileToAsyncStorage, loadUserProfileFromAsyncStorage } from "../utils/userProfileStorage";
+import { setMemoryAuthToken } from "./authTokenStore";
 
 export type AuthLoginFn = (
     token: string,
     options?: { offlineSession?: boolean }
 ) => Promise<void>;
 
+export type LoginFailureKind = "auth" | "unreachable" | "validation";
+
 export type RemoteLoginResult = {
     success: boolean;
     token?: string;
     userPayload?: Record<string, unknown>;
     errorMessage?: string;
+    failureKind?: LoginFailureKind;
 };
 
 export type LoginNavigationResult = "home" | "settings";
+
+export type SignInResult = {
+    success: boolean;
+    navigationTarget?: LoginNavigationResult;
+    errorMessage?: string;
+    usedOfflineCredentials?: boolean;
+    /** True when device looked online but the remote login endpoint could not be reached. */
+    serverUnreachable?: boolean;
+    /** True when SQLite has a prior successful login's credentials on this device. */
+    hasCachedCredentials?: boolean;
+    failureKind?: LoginFailureKind;
+};
 
 function getCredentialEmail(
     creds: NonNullable<Awaited<ReturnType<typeof getOfflineCredentials>>>
 ): string | null {
     const value = creds.email || creds.username || creds.phone_number;
     return value ? String(value).trim() : null;
+}
+
+function isRemoteUnreachableResponse(status: number, response: any): boolean {
+    if (response?.networkError === true) {
+        return true;
+    }
+
+    if (status === 502 || status === 504 || status === 0) {
+        return true;
+    }
+
+    const message = String(response?.message || response?.error || "").toLowerCase();
+    if (
+        status === 503 &&
+        (message.includes("no internet") || message.includes("network"))
+    ) {
+        return true;
+    }
+
+    if (status === 500 && message.includes("network")) {
+        return true;
+    }
+
+    return false;
 }
 
 export async function remoteLoginWithCredentials(
@@ -49,16 +89,27 @@ export async function remoteLoginWithCredentials(
 
     try {
         const [status, response] = await makeRequest({
-            url: "login",
+            url: "login/",
             method: "POST",
             data: data as any,
             skipAuth: true,
+            suppressNetworkAlert: true,
         });
+
+        if (isRemoteUnreachableResponse(status, response)) {
+            return {
+                success: false,
+                failureKind: "unreachable",
+                errorMessage:
+                    "Could not reach the server. Check your connection or continue offline if you have signed in on this device before.",
+            };
+        }
 
         const token = extractAuthToken(response);
         if (![200, 201].includes(status) || !token) {
             return {
                 success: false,
+                failureKind: "auth",
                 errorMessage: extractLoginErrorMessage(response, status),
             };
         }
@@ -75,9 +126,16 @@ export async function remoteLoginWithCredentials(
             userPayload,
         };
     } catch (error: any) {
+        const message = String(error?.message || "Something went wrong");
+        const looksUnreachable =
+            /network|timed?\s*out|unreachable|failed to fetch|could not connect|resolve host/i.test(
+                message
+            );
+
         return {
             success: false,
-            errorMessage: error?.message || "Something went wrong",
+            failureKind: looksUnreachable ? "unreachable" : "auth",
+            errorMessage: message,
         };
     }
 }
@@ -91,6 +149,9 @@ export async function persistAuthenticatedSession(options: {
     offlineSession?: boolean;
 }): Promise<void> {
     const normalizedEmail = normalizeEmail(options.email);
+
+    // Ensure sync/API can see the token immediately, even before AuthContext awaits.
+    setMemoryAuthToken(options.token);
 
     await options.login(options.token, {
         offlineSession: options.offlineSession === true,
@@ -126,6 +187,7 @@ export async function completeOnlineLogin(options: {
     success: boolean;
     navigationTarget: LoginNavigationResult;
     errorMessage?: string;
+    failureKind?: LoginFailureKind;
 }> {
     const remote = await remoteLoginWithCredentials(options.email, options.password);
     if (!remote.success || !remote.token || !remote.userPayload) {
@@ -133,6 +195,7 @@ export async function completeOnlineLogin(options: {
             success: false,
             navigationTarget: "home",
             errorMessage: remote.errorMessage || "Login failed",
+            failureKind: remote.failureKind || "auth",
         };
     }
 
@@ -151,7 +214,8 @@ export async function completeOnlineLogin(options: {
 
     let coreDataReady = await hasCoreData();
     if (!coreDataReady) {
-        coreDataReady = await refreshCoreDataFromServer({ logContext: "Login" });
+        const refresh = await refreshCoreDataFromServer({ logContext: "Login" });
+        coreDataReady = refresh.success;
     }
 
     return {
@@ -186,26 +250,32 @@ export async function completeOfflineLogin(options: {
 
 /**
  * Single sign-in entry point: online API when connected, otherwise SQLite credentials.
+ * When the device looks online but the server is unreachable, returns
+ * `serverUnreachable: true` so the UI can offer offline login / go-offline.
  */
 export async function signInWithEmailPassword(options: {
     email: string;
     password: string;
     login: AuthLoginFn;
-}): Promise<{
-    success: boolean;
-    navigationTarget?: LoginNavigationResult;
-    errorMessage?: string;
-    usedOfflineCredentials?: boolean;
-}> {
+}): Promise<SignInResult> {
     if (!isValidEmail(options.email)) {
-        return { success: false, errorMessage: "Please enter a valid email address." };
+        return {
+            success: false,
+            failureKind: "validation",
+            errorMessage: "Please enter a valid email address.",
+        };
     }
 
     if (!options.password) {
-        return { success: false, errorMessage: "Please enter your password." };
+        return {
+            success: false,
+            failureKind: "validation",
+            errorMessage: "Please enter your password.",
+        };
     }
 
     const online = await checkConnectivity();
+    const hasCachedCredentials = await hasOfflineCredentials();
 
     if (online) {
         const result = await completeOnlineLogin({
@@ -213,18 +283,23 @@ export async function signInWithEmailPassword(options: {
             password: options.password,
             login: options.login,
         });
+
         return {
             success: result.success,
             navigationTarget: result.navigationTarget,
             errorMessage: result.errorMessage,
             usedOfflineCredentials: false,
+            serverUnreachable: result.failureKind === "unreachable",
+            hasCachedCredentials,
+            failureKind: result.failureKind,
         };
     }
 
-    const hasStoredCredentials = await hasOfflineCredentials();
-    if (!hasStoredCredentials) {
+    if (!hasCachedCredentials) {
         return {
             success: false,
+            failureKind: "auth",
+            hasCachedCredentials: false,
             errorMessage:
                 "No saved credentials on this device. Connect to the internet to sign in for the first time.",
         };
@@ -236,6 +311,8 @@ export async function signInWithEmailPassword(options: {
         navigationTarget: "home",
         errorMessage: offlineResult.errorMessage,
         usedOfflineCredentials: true,
+        hasCachedCredentials: true,
+        failureKind: offlineResult.success ? undefined : "auth",
     };
 }
 
@@ -244,7 +321,8 @@ export async function signInWithEmailPassword(options: {
  * the email/password saved in SQLite for the current user.
  */
 export async function silentOnlineRefreshFromSQLite(
-    login: AuthLoginFn
+    login: AuthLoginFn,
+    options?: { downloadCoreData?: boolean }
 ): Promise<string | null> {
     const online = await checkConnectivity();
     if (!online) {
@@ -280,7 +358,7 @@ export async function silentOnlineRefreshFromSQLite(
         email,
         password: creds.password,
         login,
-        downloadCoreData: true,
+        downloadCoreData: options?.downloadCoreData ?? true,
     });
 
     if (!result.success) {
@@ -295,8 +373,11 @@ export async function silentOnlineRefreshFromSQLite(
 
 const OFFLINE_SESSION_KEY = "@edairyApp:offline_session";
 
-export async function refreshOnlineTokenFromSQLiteStorage(): Promise<string | null> {
+export async function refreshOnlineTokenFromSQLiteStorage(refreshOptions?: {
+    downloadCoreData?: boolean;
+}): Promise<string | null> {
     return silentOnlineRefreshFromSQLite(async (token, options) => {
+        setMemoryAuthToken(token);
         await AsyncStorage.setItem("token", token);
         const existingUser = await loadUserProfileFromAsyncStorage();
         if (existingUser) {
@@ -310,5 +391,5 @@ export async function refreshOnlineTokenFromSQLiteStorage(): Promise<string | nu
         } else {
             await AsyncStorage.removeItem(OFFLINE_SESSION_KEY);
         }
-    });
+    }, refreshOptions);
 }

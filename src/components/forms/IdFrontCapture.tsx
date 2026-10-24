@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { View, Text, Image, StyleSheet, TouchableOpacity, Platform, PermissionsAndroid, Alert, ActivityIndicator } from "react-native";
 import { launchCamera, launchImageLibrary, Asset } from "react-native-image-picker";
 import { compressImageForID } from "../utils/imageCompression";
+import { colors, radii } from "../../theme/designTokens";
 
 interface Props {
     onPrevious: () => void;
@@ -134,7 +135,7 @@ const IdFrontCapture: React.FC<Props> = ({ onPrevious, onNext, initialImage }) =
             <View style={styles.previewBox}>
                 {isCompressing ? (
                     <View style={styles.compressionContainer}>
-                        <ActivityIndicator size="large" color="#009688" />
+                        <ActivityIndicator size="large" color={colors.primary} />
                         <Text style={styles.compressionText}>Compressing image...</Text>
                     </View>
                 ) : image ? (
@@ -165,7 +166,7 @@ const IdFrontCapture: React.FC<Props> = ({ onPrevious, onNext, initialImage }) =
             {/* Navigation buttons */}
             <View style={styles.navRow}>
                 <TouchableOpacity style={styles.navButtonOutline} onPress={onPrevious}>
-                    <Text style={[styles.navButtonText, { color: "#009688" }]}>← Previous</Text>
+                    <Text style={styles.navButtonTextOutline}>← Previous</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
@@ -220,19 +221,19 @@ const styles = StyleSheet.create({
     },
     actionButton: {
         flex: 1,
-        backgroundColor: "#009688",
+        backgroundColor: colors.primary,
         paddingVertical: 12,
         marginHorizontal: 5,
-        borderRadius: 20,
+        borderRadius: radii.xl,
         alignItems: "center",
     },
     actionButtonText: {
-        color: "#fff",
+        color: colors.textOnPrimary,
         fontSize: 14,
         fontWeight: "600",
     },
     disabledButton: {
-        opacity: 0.6,
+        opacity: 0.55,
     },
     navRow: {
         flexDirection: "row",
@@ -241,23 +242,28 @@ const styles = StyleSheet.create({
     },
     navButtonOutline: {
         flex: 1,
-        borderWidth: 1,
-        borderColor: "#009688",
+        borderWidth: 1.5,
+        borderColor: colors.primary,
         paddingVertical: 12,
         marginRight: 5,
-        borderRadius: 20,
+        borderRadius: radii.xl,
         alignItems: "center",
     },
     navButtonFilled: {
         flex: 1,
-        backgroundColor: "#009688",
+        backgroundColor: colors.primary,
         paddingVertical: 12,
         marginLeft: 5,
-        borderRadius: 20,
+        borderRadius: radii.xl,
         alignItems: "center",
     },
     navButtonText: {
-        color: "#fff",
+        color: colors.textOnPrimary,
+        fontSize: 14,
+        fontWeight: "600",
+    },
+    navButtonTextOutline: {
+        color: colors.primary,
         fontSize: 14,
         fontWeight: "600",
     },
@@ -268,7 +274,7 @@ const styles = StyleSheet.create({
     },
     compressionText: {
         marginTop: 10,
-        color: "#009688",
+        color: colors.primary,
         fontSize: 14,
         fontWeight: "500",
     },

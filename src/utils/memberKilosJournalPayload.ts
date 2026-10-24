@@ -1,4 +1,4 @@
-import { getRouteDisplayName } from "./route";
+import { findRouteById as findRouteRecordById, getRouteDisplayName } from "./route";
 import { getTransporterDisplayName } from "./transporter";
 
 export type MemberKilosRecordedEntry = {
@@ -75,11 +75,7 @@ export function findRouteById(
     routes: any[] | undefined,
     routeId: number | null | undefined
 ): any | null {
-    if (routeId == null || !Array.isArray(routes)) {
-        return null;
-    }
-
-    return routes.find((item) => Number(item?.id) === Number(routeId)) ?? null;
+    return findRouteRecordById(routes, routeId);
 }
 
 export function resolveJournalCode(

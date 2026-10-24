@@ -231,7 +231,7 @@ const MpesaTransferModal: React.FC<MpesaTransferModalProps> = ({
                                 <Text>Transfer type: {transferType}</Text>
 
                                 {loading && (
-                                    <ActivityIndicator size="small" color="#0f766e" style={{ marginVertical: 10 }} />
+                                    <ActivityIndicator size="small" color="#1E88E5" style={{ marginVertical: 10 }} />
                                 )}
 
                                 {message ? <Text style={styles.message}>{message}</Text> : null}
@@ -312,7 +312,7 @@ const MpesaTransferModal: React.FC<MpesaTransferModalProps> = ({
                             </TouchableOpacity> */}
                                         <TouchableOpacity
                                             onPress={handleRequestOtpWithPhone}
-                                            style={[styles.modalButton, { backgroundColor: "#0f766e", flex: 1, marginLeft: 5 }]}
+                                            style={[styles.modalButton, { backgroundColor: "#1E88E5", flex: 1, marginLeft: 5 }]}
                                         >
                                             <Text style={styles.modalButtonText}>Proceed</Text>
                                         </TouchableOpacity>
@@ -345,7 +345,7 @@ const MpesaTransferModal: React.FC<MpesaTransferModalProps> = ({
                                     </TouchableOpacity>
                                     {transferType && scaId && (
                                         <TouchableOpacity
-                                            style={[styles.modalButton, { backgroundColor: "#0f766e" }]}
+                                            style={[styles.modalButton, { backgroundColor: "#1E88E5" }]}
                                             onPress={handleConfirmOtp}
                                             disabled={!otp}
                                         >
@@ -379,7 +379,7 @@ const styles = StyleSheet.create({
     },
     titleSection: {
         width: "100%",
-        backgroundColor: "#0f766e",
+        backgroundColor: "#1E88E5",
         paddingVertical: 20,
         paddingHorizontal: 20,
         borderTopLeftRadius: 12,
@@ -403,14 +403,14 @@ const styles = StyleSheet.create({
     },
     message: {
         fontSize: 13,
-        color: "#0f766e",
+        color: "#1E88E5",
         marginBottom: 8,
         marginTop: 8,
         fontWeight: "500",
     },
     resendLink: {
         fontSize: 13,
-        color: "#0f766e",
+        color: "#1E88E5",
         marginBottom: 16,
         textAlign: "right",
         textDecorationLine: "underline",
@@ -441,7 +441,7 @@ const styles = StyleSheet.create({
     changeNumberButton: {
         backgroundColor: "#f0f9ff",
         borderWidth: 1,
-        borderColor: "#0f766e",
+        borderColor: "#1E88E5",
         borderRadius: 8,
         paddingVertical: 12,
         paddingHorizontal: 16,
@@ -449,7 +449,7 @@ const styles = StyleSheet.create({
         alignItems: "center",
     },
     changeNumberText: {
-        color: "#0f766e",
+        color: "#1E88E5",
         fontWeight: "600",
         fontSize: 14,
     },
@@ -484,7 +484,7 @@ const styles = StyleSheet.create({
         backgroundColor: "transparent",
     },
     toggleButtonActive: {
-        backgroundColor: "#0f766e",
+        backgroundColor: "#1E88E5",
     },
     toggleButtonText: {
         color: "#64748b",

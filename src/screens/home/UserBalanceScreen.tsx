@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
     View,
@@ -23,12 +23,24 @@ import CustomerMilkDeliveryModal from '../../components/modals/CustomerMilkDeliv
 import SuccessModal from '../../components/modals/SuccessModal';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import useCan from '../../hooks/useCan';
-import { REFERENCE_DATA_FETCH_LIMIT, toCustomerDropdownItems } from '../../utils/referenceDataFetch';
+import {
+    CUSTOMER_FILTER_ALL,
+    toCustomerFilterDropdownItems,
+    getCustomerRecordName,
+    type CustomerFilterValue,
+} from '../../utils/referenceDataFetch';
+import { getMilkDeliveryPaymentStatusMeta, sumMilkDeliveryAmounts } from '../../utils/milkDeliveryPaymentStatus';
+import { getMilkDeliveryNoteNumber } from '../../utils/milkDeliveryDisplay';
+import { buildReceiptCompanyHeaderBlock } from '../../utils/receiptHeader';
+import { getDairyName, DEFAULT_DAIRY_NAME } from '../../utils/userPreferences';
 import { getDropdownPickerModalProps } from '../../styles';
 import { resolveDropDownPickerValue } from '../../utils/dropdownItems';
 import {
     loadMilkDeliveryReferenceDataFromSQLite,
     hasMilkDeliveryReferenceData,
+    buildMilkDeliveriesListParams,
+    fetchMilkDeliveriesList,
+    refreshMilkDeliveryReferenceDataFromServer,
 } from '../../services/milkDeliveryReferenceData';
 import { CORE_DATA_SETTINGS_MESSAGE } from '../../services/coreData';
 import { checkConnectivity } from '../../services/connectivity';
@@ -37,9 +49,14 @@ import ReferenceDataMissingBanner from '../../components/ReferenceDataMissingBan
 
 const PERM_MILK_DELIVERIES_CREATE = 'milk-deliveries.create';
 
+function getStartOfCurrentMonth(): Date {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+}
+
 const UserBalanceSummaryScreen = () => {
-    const [fromDate, setFromDate] = useState(new Date());
-    const [toDate, setToDate] = useState(new Date());
+    const [fromDate, setFromDate] = useState(getStartOfCurrentMonth);
+    const [toDate, setToDate] = useState(() => new Date());
     const [showFromPicker, setShowFromPicker] = useState(false);
     const [showToPicker, setShowToPicker] = useState(false);
     const [commonData, setCommonData] = useState<any>({});
@@ -53,7 +70,7 @@ const UserBalanceSummaryScreen = () => {
     const [memberTotals, setMemberTotals] = useState<any>([]);
     const [transactionType, setTransactionType] = useState<"all" | "delivery" | "deduction">("all");
     const [customerOpen, setCustomerOpen] = useState(false);
-    const [customerValue, setCustomerValue] = useState<number | null>(null);
+    const [customerValue, setCustomerValue] = useState<CustomerFilterValue>(CUSTOMER_FILTER_ALL);
     const [customerItems, setCustomerItems] = useState<any[]>([]);
     const [transactionDetailsModalVisible, setTransactionDetailsModalVisible] = useState(false);
     const [selectedTransactionDetails, setSelectedTransactionDetails] = useState<any>(null);
@@ -61,6 +78,7 @@ const UserBalanceSummaryScreen = () => {
     const [printerModalVisible, setPrinterModalVisible] = useState(false);
     const [isPrinting, setIsPrinting] = useState(false);
     const [referenceDataMissing, setReferenceDataMissing] = useState(false);
+    const [dairyName, setDairyName] = useState(DEFAULT_DAIRY_NAME);
 
     // Printer hook
     const printerBluetooth = useBluetoothService({ deviceType: "printer" });
@@ -91,26 +109,9 @@ const UserBalanceSummaryScreen = () => {
     const handleDeliverySaved = useCallback((savedDelivery?: any) => {
         setCustomerOpen(false);
 
-        const deliveredCustomerId =
-            savedDelivery?.customer_id != null
-                ? Number(savedDelivery.customer_id)
-                : null;
-
         setTimeout(() => {
             if (!isMountedRef.current) {
                 return;
-            }
-
-            if (
-                deliveredCustomerId != null &&
-                !Number.isNaN(deliveredCustomerId)
-            ) {
-                setCustomerValue((current) => {
-                    if (current === deliveredCustomerId) {
-                        return current;
-                    }
-                    return deliveredCustomerId;
-                });
             }
 
             setReportRefreshKey((key) => key + 1);
@@ -118,10 +119,40 @@ const UserBalanceSummaryScreen = () => {
         }, 500);
     }, []);
 
+    const resolveCustomerForDelivery = useCallback(
+        (deliveryData: any) => {
+            if (deliveryData?.customer) {
+                return deliveryData.customer;
+            }
+
+            const customerId = deliveryData?.customer_id;
+            if (customerId == null) {
+                return null;
+            }
+
+            return (
+                (commonData?.customers || []).find(
+                    (customer: any) => Number(customer?.id) === Number(customerId)
+                ) || null
+            );
+        },
+        [commonData?.customers]
+    );
+
 
     const loadReferenceData = useCallback(async () => {
         try {
-            const referenceData = await loadMilkDeliveryReferenceDataFromSQLite();
+            let referenceData = await loadMilkDeliveryReferenceDataFromSQLite();
+
+            // Offline copy empty → fetch customers / transporters / shifts straight from the API
+            // (this also saves them for offline use).
+            if (!hasMilkDeliveryReferenceData(referenceData)) {
+                try {
+                    referenceData = await refreshMilkDeliveryReferenceDataFromServer('UserBalance');
+                } catch (fetchError) {
+                    console.warn('[UserBalance] direct reference data fetch failed:', fetchError);
+                }
+            }
 
             if (!hasMilkDeliveryReferenceData(referenceData)) {
                 setReferenceDataMissing(true);
@@ -135,7 +166,7 @@ const UserBalanceSummaryScreen = () => {
                 shifts: referenceData.shifts,
             };
             setCommonData(allData);
-            setCustomerItems(toCustomerDropdownItems(referenceData.customers || []));
+            setCustomerItems(toCustomerFilterDropdownItems(referenceData.customers || []));
         } catch (error: any) {
             Alert.alert('Error', `Failed to load common data: ${error.message || error}`);
         }
@@ -145,6 +176,7 @@ const UserBalanceSummaryScreen = () => {
         loadReferenceData();
         enableCollectionGateCheck();
         void refreshCollectionGate();
+        void getDairyName().then(setDairyName);
     }, []);
 
     useFocusEffect(
@@ -170,19 +202,15 @@ const UserBalanceSummaryScreen = () => {
         }
     };
 
+    const periodTotals = useMemo(
+        () => sumMilkDeliveryAmounts(userSummary),
+        [userSummary]
+    );
+
     useEffect(() => {
         let cancelled = false;
 
-        const loadReport = async (selectedCustomerId: number | null) => {
-            if (!selectedCustomerId) {
-                if (!cancelled && isMountedRef.current) {
-                    setUserSummary([]);
-                    setMemberTotals([]);
-                    setLoading(false);
-                }
-                return;
-            }
-
+        const loadReport = async () => {
             try {
                 if (!cancelled && isMountedRef.current) {
                     setUserSummary([]);
@@ -198,30 +226,18 @@ const UserBalanceSummaryScreen = () => {
                     return;
                 }
 
-                const today = new Date();
-                const created_at_gte = fromDate
-                    ? fromDate.toISOString().split("T")[0]
-                    : today.toISOString().split("T")[0];
-                const created_at_lte = toDate
-                    ? toDate.toISOString().split("T")[0]
-                    : today.toISOString().split("T")[0];
-                const activities = await fetchCommonData({
-                    name: "customer_delivery_summary",
-                    cachable: false,
-                    direct: true,
-                    logContext: "CustomerMilkDeliverySummary",
-                    params: {
-                        created_at_gte,
-                        created_at_lte,
-                        customer_id: selectedCustomerId,
-                    },
-                });
+                const params = buildMilkDeliveriesListParams(
+                    fromDate,
+                    toDate,
+                    customerValue
+                );
+
+                const records = await fetchMilkDeliveriesList(params);
 
                 if (cancelled || !isMountedRef.current) {
                     return;
                 }
 
-                const records = Array.isArray(activities) ? activities : [];
                 setUserSummary(records);
                 setMemberTotals(records);
             } catch (error) {
@@ -236,7 +252,7 @@ const UserBalanceSummaryScreen = () => {
             }
         };
 
-        loadReport(customerValue);
+        loadReport();
 
         return () => {
             cancelled = true;
@@ -339,7 +355,9 @@ const UserBalanceSummaryScreen = () => {
                 name: "transaction_details",
                 params: {
                     transaction_id: transactionItem.id,
-                    member: customerValue,
+                    ...(transactionItem?.customer_id != null
+                        ? { customer_id: transactionItem.customer_id }
+                        : {}),
                 },
             });
 
@@ -362,7 +380,7 @@ const UserBalanceSummaryScreen = () => {
     };
 
     const formatTransactionReceipt = (deliveryData: any) => {
-        const member = (commonData?.members || []).find((m: any) => m.id === customerValue);
+        const customer = resolveCustomerForDelivery(deliveryData);
         const deliveryDate = deliveryData?.created_at || deliveryData?.transaction_date
             ? new Date(deliveryData.created_at || deliveryData.transaction_date).toLocaleDateString()
             : 'N/A';
@@ -374,21 +392,17 @@ const UserBalanceSummaryScreen = () => {
         const center = deliveryData?.center || deliveryData?.details?.center;
 
         let receipt = "";
-        receipt += "      E-DAIRY LIMITED\n";
-        receipt += "      P.O. Box [P.O. Box Number]\n";
-        receipt += "\n\n";
-        receipt += "      MEMBER KILOS RECEIPT\n";
+        receipt += buildReceiptCompanyHeaderBlock(dairyName);
+        receipt += "      MILK DELIVERY RECEIPT\n";
         receipt += "================================\n";
         const now = new Date();
         const dateStr = now.toISOString().split("T")[0];
         const timeStr = now.toTimeString().split(" ")[0];
         receipt += `Date: ${dateStr} ${timeStr}\n`;
-        receipt += `Member: ${member ? `${member.first_name} ${member.last_name}` : 'N/A'}\n`;
-        if (member) {
-            const memberNo = member.member_no || member.membership_no || member.membershipNo;
-            if (memberNo) {
-                receipt += `Member No: ${memberNo}\n`;
-            }
+        receipt += `Customer: ${customer ? getCustomerRecordName(customer) : 'N/A'}\n`;
+        const deliveryNote = getMilkDeliveryNoteNumber(deliveryData);
+        if (deliveryNote) {
+            receipt += `Delivery Note: ${deliveryNote}\n`;
         }
         receipt += `Transporter: ${transporter?.full_names || transporter?.name || 'N/A'}\n`;
         receipt += `Shift: ${shiftName}\n`;
@@ -513,89 +527,96 @@ const UserBalanceSummaryScreen = () => {
                     visible={referenceDataMissing}
                     message={CORE_DATA_SETTINGS_MESSAGE}
                 />
-                
+
                 <View style={styles.filtersContainer}>
                     <View style={styles.row}>
-                    {/* From Date */}
-                    <View style={styles.col}>
-                        <Text style={styles.label}>From</Text>
-                        <View style={styles.inputWithIcon}>
-                            <TextInput
-                                style={styles.input}
-                                placeholder="Select From Date"
-                                value={fromDate.toDateString()}
-                                editable={false}
-                            />
-                            <TouchableOpacity
-                                style={styles.iconInside}
-                                onPress={() => setShowFromPicker(true)}
-                            >
-                                <Icon name="calendar-today" size={20} color="#666" />
-                            </TouchableOpacity>
+                        <View style={styles.col}>
+                            <Text style={styles.label}>From</Text>
+                            <View style={styles.inputWithIcon}>
+                                <TextInput
+                                    style={styles.input}
+                                    placeholder="Select From Date"
+                                    value={fromDate.toDateString()}
+                                    editable={false}
+                                />
+                                <TouchableOpacity
+                                    style={styles.iconInside}
+                                    onPress={() => setShowFromPicker(true)}
+                                >
+                                    <Icon name="calendar-today" size={20} color="#666" />
+                                </TouchableOpacity>
+                            </View>
+                            {showFromPicker && (
+                                <DateTimePicker
+                                    value={fromDate}
+                                    mode="date"
+                                    maximumDate={new Date()}
+                                    display="default"
+                                    onChange={onChangeFromDate}
+                                />
+                            )}
                         </View>
-                        {showFromPicker && (
-                            <DateTimePicker
-                                value={fromDate}
-                                mode="date"
-                                maximumDate={new Date()}
-                                display="default"
-                                onChange={onChangeFromDate}
-                            />
-                        )}
+
+                        <View style={styles.col}>
+                            <Text style={styles.label}>To</Text>
+                            <View style={styles.inputWithIcon}>
+                                <TextInput
+                                    style={styles.input}
+                                    placeholder="Select To Date"
+                                    value={toDate.toDateString()}
+                                    editable={false}
+                                />
+                                <TouchableOpacity
+                                    style={styles.iconInside}
+                                    onPress={() => setShowToPicker(true)}
+                                >
+                                    <Icon name="calendar-today" size={20} color="#666" />
+                                </TouchableOpacity>
+                            </View>
+                            {showToPicker && (
+                                <DateTimePicker
+                                    value={toDate}
+                                    mode="date"
+                                    minimumDate={fromDate}
+                                    maximumDate={new Date()}
+                                    display="default"
+                                    onChange={onChangeToDate}
+                                />
+                            )}
+                        </View>
                     </View>
 
-                    {/* To Date */}
-                    <View style={styles.col}>
-                        <Text style={styles.label}>To</Text>
-                        <View style={styles.inputWithIcon}>
-                            <TextInput
-                                style={styles.input}
-                                placeholder="Select To Date"
-                                value={toDate.toDateString()}
-                                editable={false}
-                            />
-                            <TouchableOpacity
-                                style={styles.iconInside}
-                                onPress={() => setShowToPicker(true)}
-                            >
-                                <Icon name="calendar-today" size={20} color="#666" />
-                            </TouchableOpacity>
-                        </View>
-                        {showToPicker && (
-                            <DateTimePicker
-                                value={toDate}
-                                mode="date"
-                                minimumDate={fromDate}
-                                maximumDate={new Date()}
-                                display="default"
-                                onChange={onChangeToDate}
-                            />
-                        )}
+                    <View
+                        style={[
+                            styles.col,
+                            {
+                                marginHorizontal: 0,
+                                marginBottom: 0,
+                                zIndex: deliveryModalVisible ? 1 : 2000,
+                            },
+                        ]}
+                    >
+                        <Text style={styles.label}>Customer</Text>
+                        <DropDownPicker
+                            {...getDropdownPickerModalProps("Select customer")}
+                            open={customerOpen}
+                            value={customerValue}
+                            items={customerItems}
+                            setOpen={setCustomerOpen}
+                            setValue={(callback) => {
+                                const next = resolveDropDownPickerValue(callback, customerValue);
+                                setCustomerValue(next as CustomerFilterValue);
+                            }}
+                            setItems={setCustomerItems}
+                            searchable
+                            searchPlaceholder="Search customer..."
+                            placeholder="All"
+                            style={styles.dropdown}
+                            dropDownContainerStyle={styles.dropdownBox}
+                            zIndex={deliveryModalVisible ? 1 : 2000}
+                            zIndexInverse={deliveryModalVisible ? 1 : 2500}
+                        />
                     </View>
-                </View>
-
-                {/* Select Customer */}
-                <View style={[styles.col, { marginHorizontal: 0, marginBottom: 16, zIndex: deliveryModalVisible ? 1 : 2000 }]}>
-                    <Text style={styles.label}>Member</Text>
-                    <DropDownPicker
-                    {...getDropdownPickerModalProps("Select customer")}
-                    open={customerOpen}
-                    value={customerValue}
-                    items={customerItems}
-                    setOpen={setCustomerOpen}
-                    setValue={(callback) => {
-                        const next = resolveDropDownPickerValue(callback, customerValue);
-                        setCustomerValue(next as number | null);
-                    }}
-                    setItems={setCustomerItems}
-                    searchable={true}
-                    placeholder="Select customer"
-                    style={styles.dropdown}
-                    dropDownContainerStyle={styles.dropdownBox}
-                    zIndex={deliveryModalVisible ? 1 : 2000}
-                    zIndexInverse={deliveryModalVisible ? 1 : 2500}
-                />
-                </View>
                 </View>
 
                 {/* Milk Deliveries List */}
@@ -603,18 +624,26 @@ const UserBalanceSummaryScreen = () => {
                     <Text style={styles.sectionTitle}>Milk Deliveries</Text>
                     {loading ? (
                         <ActivityIndicator size="large" color="#1b7f74" style={{ marginTop: 20 }} />
-                    ) : userSummary.length === 0 ? (
-                        <Text style={styles.noDataText}>
-                            No deliveries found for the selected period
-                        </Text>
                     ) : (
-                        <View>
-                            {userSummary.map((item, idx) => {
+                        <>
+                            {userSummary.length === 0 ? (
+                                <Text style={styles.noDataText}>
+                                    No deliveries found for the selected filters
+                                </Text>
+                            ) : (
+                                userSummary.map((item, idx) => {
                                 const deliveryDate = item?.created_at || item?.transaction_date
                                     ? new Date(item.created_at || item.transaction_date).toLocaleDateString()
                                     : 'N/A';
                                 const shiftName = item?.shift?.name || item?.shift_name || 'N/A';
                                 const quantity = parseFloat(item?.quantity || item?.kgs || item?.quantity_accepted || 0);
+                                const customer = resolveCustomerForDelivery(item);
+                                const customerName = customer
+                                    ? getCustomerRecordName(customer)
+                                    : item?.customer_id != null
+                                      ? `Customer #${item.customer_id}`
+                                      : 'N/A';
+                                const paymentStatus = getMilkDeliveryPaymentStatusMeta(item);
 
                                 return (
                                     <TouchableOpacity
@@ -625,9 +654,16 @@ const UserBalanceSummaryScreen = () => {
                                     >
                                         <View style={styles.deliveryLeft}>
                                             <Text style={styles.deliveryDate}>{deliveryDate}</Text>
-                                            <Text style={styles.deliveryShift}>{shiftName}</Text>
+                                            <Text style={styles.deliveryShift}>{customerName}</Text>
+                                            <Text style={styles.deliveryMeta}>{shiftName}</Text>
                                         </View>
                                         <View style={styles.deliveryRight}>
+                                            <Icon
+                                                name={paymentStatus.icon}
+                                                size={22}
+                                                color={paymentStatus.color}
+                                                accessibilityLabel={paymentStatus.label}
+                                            />
                                             <Text style={styles.deliveryQuantity}>
                                                 {quantity.toFixed(2)} KG
                                             </Text>
@@ -635,7 +671,8 @@ const UserBalanceSummaryScreen = () => {
                                         </View>
                                     </TouchableOpacity>
                                 );
-                            })}
+                            })
+                            )}
                             {userSummary.length > 0 && (
                                 <View style={styles.totalRow}>
                                     <Text style={styles.totalLabel}>Total Milk Delivered:</Text>
@@ -643,7 +680,10 @@ const UserBalanceSummaryScreen = () => {
                                         {userSummary
                                             .reduce((sum, item) => {
                                                 const quantity = parseFloat(
-                                                    item?.quantity || item?.kgs || item?.quantity_accepted || 0
+                                                    item?.quantity ||
+                                                        item?.kgs ||
+                                                        item?.quantity_accepted ||
+                                                        0
                                                 );
                                                 return sum + (Number.isFinite(quantity) ? quantity : 0);
                                             }, 0)
@@ -652,7 +692,21 @@ const UserBalanceSummaryScreen = () => {
                                     </Text>
                                 </View>
                             )}
-                        </View>
+                            <View style={styles.totalRow}>
+                                <Text style={styles.totalLabel}>Total Amount:</Text>
+                                <Text style={styles.totalValue}>
+                                    {periodTotals.totalAmount.toFixed(2)} KES
+                                </Text>
+                            </View>
+                            <View style={[styles.totalRow, styles.totalRowHighlight]}>
+                                <Text style={[styles.totalLabel, styles.totalUnpaidLabel]}>
+                                    Unpaid:
+                                </Text>
+                                <Text style={[styles.totalValue, styles.totalUnpaidValue]}>
+                                    {periodTotals.totalUnpaid.toFixed(2)} KES
+                                </Text>
+                            </View>
+                        </>
                     )}
                 </View>
 
@@ -703,9 +757,17 @@ const UserBalanceSummaryScreen = () => {
                                         </Text>
                                     </View>
                                     <View style={styles.detailRow}>
-                                        <Text style={styles.detailLabel}>Member:</Text>
+                                        <Text style={styles.detailLabel}>Customer:</Text>
                                         <Text style={styles.detailValue}>
-                                            {selectedTransactionDetails.customer?.first_name || selectedTransactionDetails.member?.first_name || 'N/A'} {selectedTransactionDetails.customer?.last_name || selectedTransactionDetails.member?.last_name || ''}
+                                            {getCustomerRecordName(
+                                                resolveCustomerForDelivery(selectedTransactionDetails)
+                                            ) || 'N/A'}
+                                        </Text>
+                                    </View>
+                                    <View style={styles.detailRow}>
+                                        <Text style={styles.detailLabel}>Delivery Note:</Text>
+                                        <Text style={styles.detailValue}>
+                                            {getMilkDeliveryNoteNumber(selectedTransactionDetails) || 'N/A'}
                                         </Text>
                                     </View>
                                     <View style={styles.detailRow}>
@@ -718,6 +780,50 @@ const UserBalanceSummaryScreen = () => {
                                         <Text style={styles.detailLabel}>Total Quantity:</Text>
                                         <Text style={[styles.detailValue, styles.detailHighlight]}>
                                             {parseFloat(selectedTransactionDetails.quantity || selectedTransactionDetails.kgs || selectedTransactionDetails.total_quantity || 0).toFixed(2)} KG
+                                        </Text>
+                                    </View>
+                                    <View style={styles.detailRow}>
+                                        <Text style={styles.detailLabel}>Payment:</Text>
+                                        <View style={styles.paymentStatusDetail}>
+                                            {(() => {
+                                                const paymentStatus =
+                                                    getMilkDeliveryPaymentStatusMeta(
+                                                        selectedTransactionDetails
+                                                    );
+                                                return (
+                                                    <>
+                                                        <Icon
+                                                            name={paymentStatus.icon}
+                                                            size={20}
+                                                            color={paymentStatus.color}
+                                                        />
+                                                        <Text
+                                                            style={[
+                                                                styles.detailValue,
+                                                                { color: paymentStatus.color },
+                                                            ]}
+                                                        >
+                                                            {paymentStatus.label}
+                                                        </Text>
+                                                    </>
+                                                );
+                                            })()}
+                                        </View>
+                                    </View>
+                                    <View style={styles.detailRow}>
+                                        <Text style={styles.detailLabel}>Amount:</Text>
+                                        <Text style={styles.detailValue}>
+                                            {parseFloat(
+                                                selectedTransactionDetails.amount ?? 0
+                                            ).toFixed(2)}
+                                        </Text>
+                                    </View>
+                                    <View style={styles.detailRow}>
+                                        <Text style={styles.detailLabel}>Amount Paid:</Text>
+                                        <Text style={styles.detailValue}>
+                                            {parseFloat(
+                                                selectedTransactionDetails.amount_paid ?? 0
+                                            ).toFixed(2)}
                                         </Text>
                                     </View>
                                     {(selectedTransactionDetails.transporter || selectedTransactionDetails.details?.transporter) && (
@@ -895,7 +1001,7 @@ const styles = StyleSheet.create({
     newDeliveryButton: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: '#16a34a',
+        backgroundColor: '#1E88E5',
         paddingVertical: 8,
         paddingHorizontal: 14,
         borderRadius: 8,
@@ -1019,12 +1125,24 @@ const styles = StyleSheet.create({
     },
     deliveryShift: {
         fontSize: 13,
+        color: '#333',
+        fontWeight: '500',
+        marginBottom: 2,
+    },
+    deliveryMeta: {
+        fontSize: 12,
         color: '#666',
     },
     deliveryRight: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 8,
+    },
+    paymentStatusDetail: {
+        flex: 2,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
     },
     deliveryQuantity: {
         fontSize: 14,
@@ -1052,6 +1170,16 @@ const styles = StyleSheet.create({
         fontSize: 16,
         fontWeight: '700',
         color: '#1b7f74',
+    },
+    totalRowHighlight: {
+        backgroundColor: '#fef2f2',
+        borderColor: '#dc2626',
+    },
+    totalUnpaidLabel: {
+        color: '#991b1b',
+    },
+    totalUnpaidValue: {
+        color: '#dc2626',
     },
     printReportButton: {
         flexDirection: 'row',

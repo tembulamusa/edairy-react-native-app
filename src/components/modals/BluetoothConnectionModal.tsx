@@ -426,7 +426,7 @@ const styles = StyleSheet.create({
   deviceInfo: { flex: 1, paddingRight: 8 },
   deviceAddress: { color: '#94a3b8', fontSize: 12, marginTop: 2 },
   connectButton: {
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1E88E5',
     paddingVertical: 8,
     paddingHorizontal: 14,
     borderRadius: 8,

@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { setMemoryAuthToken } from "../services/authTokenStore";
 
 const USER_PROFILE_KEY = "user";
 
@@ -37,6 +38,7 @@ export async function saveUserProfileToAsyncStorage(
     await AsyncStorage.setItem(USER_PROFILE_KEY, JSON.stringify(sessionUser));
 
     if (authToken) {
+        setMemoryAuthToken(authToken);
         await AsyncStorage.setItem("token", authToken);
     }
 }

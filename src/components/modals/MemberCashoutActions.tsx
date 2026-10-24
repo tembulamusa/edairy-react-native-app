@@ -2,17 +2,31 @@ import React, { useEffect, useState } from "react";
 import { View, Text, TouchableOpacity, Alert, StyleSheet } from "react-native";
 import MaterialIcons from "react-native-vector-icons/MaterialIcons";
 import { useNavigation } from "@react-navigation/native";
-import CashoutFormModal from "./CashoutFormModal";
-import MemberWalletTransfer from "../screenSections/MemberWalletTransfer";
-import fetchCommonData from "../utils/fetchCommonData";
-import makeRequest from "../utils/makeRequest";
+import CashoutRequestModal from "./CashoutRequestModal";
+import MemberBalanceCard from "../MemberBalanceCard";
+import useMemberBalances from "../../hooks/useMemberBalances";
+import {
+    fetchCashoutMemberDetails,
+    mapStoredMemberToCashoutSelection,
+} from "../../services/cashoutReferenceData";
+import type { MemberBalanceField } from "../../services/memberBalanceService";
+
+import {
+    fetchMemberCreditEligibility,
+    type MemberCreditEligibility,
+} from "../../services/cashoutService";
+
+// Wallet balance is intentionally not loaded on the cashout screen.
+const CASHOUT_BALANCE_FIELDS: MemberBalanceField[] = ["creditLimit"];
 
 type MemberCashoutActionsProps = {
     memberId: number;
     selectedMember: any;
     setSelectedmember: (member: any) => void;
-    onRefresh?: () => void; // ✅ NEW — optional refresh callback from parent
-    customer_type: string;
+    onRefresh?: () => void;
+    storedMember?: any | null;
+    /** Increment to force a balance refresh (e.g. parent pull-to-refresh). */
+    balanceRefreshKey?: number;
 };
 
 const MemberCashoutActions: React.FC<MemberCashoutActionsProps> = ({
@@ -20,70 +34,87 @@ const MemberCashoutActions: React.FC<MemberCashoutActionsProps> = ({
     selectedMember,
     onRefresh,
     setSelectedmember,
-    customer_type,
+    storedMember,
+    balanceRefreshKey,
 }) => {
     const navigation = useNavigation();
     const [isCashoutModalVisible, setIsCashoutModalVisible] = useState(false);
     const [loading, setLoading] = useState(false);
-    const [memberWalletBalanceDetails, setMemberWalletBalanceDetails] = useState(null);
+    const {
+        balances,
+        refreshing: refreshingBalances,
+        error: balancesError,
+        refresh: refreshBalances,
+    } = useMemberBalances(memberId, {
+        fields: CASHOUT_BALANCE_FIELDS,
+        pollIntervalMs: 20000,
+    });
+
+    const [eligibility, setEligibility] = useState<MemberCreditEligibility | null>(null);
+
+    const currentMemberRef = React.useRef<number | null>(memberId ?? null);
+    currentMemberRef.current = memberId ?? null;
+
+    const refreshEligibility = React.useCallback(async () => {
+        if (!memberId) {
+            setEligibility(null);
+            return;
+        }
+        const requestedFor = memberId;
+        try {
+            const result = await fetchMemberCreditEligibility(requestedFor);
+            // A slow response for the previous member must not overwrite the new one.
+            if (currentMemberRef.current === requestedFor) {
+                setEligibility(result);
+            }
+        } catch (error) {
+            console.warn("[Cashouts] Eligibility check failed:", error);
+        }
+    }, [memberId]);
+
+    useEffect(() => {
+        setEligibility(null);
+        void refreshEligibility();
+    }, [refreshEligibility]);
+
+    const refreshAll = async () => {
+        await Promise.all([refreshBalances(), refreshEligibility()]);
+    };
 
     // Use refs to avoid state changes that trigger re-renders
     const stableNextLevel = React.useRef<string | null>(null);
-    const stableBalance = React.useRef<number | null>(null);
     const nextLevelChangeCount = React.useRef(0);
-    const balanceChangeCount = React.useRef(0);
 
     const refreshMemberData = async () => {
         try {
             setLoading(true);
 
-            // define params BEFORE Promise.all
-            const params: any = {
-                id: selectedMember?.id,
-            };
+            const fallbackMember = storedMember ?? selectedMember;
+            const details = await fetchCashoutMemberDetails(memberId, fallbackMember);
 
-            // run your fetch
-            const [members] = await Promise.all([
-                fetchCommonData({ name: "cashout_members", params, cachable: false }),
-            ]);
-            const formattedMembers = members.map((item: any) => ({
-                id: item?.id,
-                uuid: item?.uuid,
-                first_name: item?.customer?.first_name || "",
-                last_name: item?.customer?.last_name || "",
-                primary_phone: item?.customer?.primary_phone || "",
-                wallet_balance: item?.wallet_balance ?? 0,
-                next_level: item?.next_level ?? null,
-                member_id: item?.customer_id, // used for linking to user.member_id
-                member_type: item?.customer_type,
-            }));
+            if (details) {
+                const newNextLevel = details?.next_level?.toLowerCase() ?? "";
 
-            // ✅ Update only the selected member if needed
-            if (formattedMembers.length > 0) {
-                const newMember = formattedMembers[0];
-                const newNextLevel = newMember?.next_level?.toLowerCase() ?? "pending";
-
-                // Stabilize nextLevel to prevent flickering
                 if (stableNextLevel.current === null) {
-                    // Initialize on first load
                     stableNextLevel.current = newNextLevel;
                 } else if (stableNextLevel.current === newNextLevel) {
-                    nextLevelChangeCount.current = 0; // Reset counter when stable
+                    nextLevelChangeCount.current = 0;
                 } else {
                     nextLevelChangeCount.current += 1;
-                    // Only update stable state after 2 consecutive same values
                     if (nextLevelChangeCount.current >= 2) {
                         stableNextLevel.current = newNextLevel;
                         nextLevelChangeCount.current = 0;
                     }
                 }
 
-                setSelectedmember(newMember);
+                setSelectedmember(details);
+            } else if (fallbackMember) {
+                setSelectedmember(mapStoredMemberToCashoutSelection(fallbackMember));
             }
 
-            // ✅ Optionally trigger full list refresh in parent
-            if (onRefresh) onRefresh();
-
+            if (onRefresh) {
+                await onRefresh();
+            }
         } catch (error) {
             console.error("Error refreshing member:", error);
             Alert.alert("Error", "Could not refresh member data");
@@ -91,106 +122,183 @@ const MemberCashoutActions: React.FC<MemberCashoutActionsProps> = ({
             setLoading(false);
         }
     };
-    const updateMemberBalance = async () => {
-
-        const [status, response] = await makeRequest(
-            {
-                url: `wallet-details-balance?owner=member&&member_id=${memberId}`,
-                method: "GET",
-
-            }
-        );
-        let newBalance = 0;
-        if ([200, 201].includes(status)) {
-            newBalance = response?.data?.currentBalance || 0;
-            setMemberWalletBalanceDetails(response?.data || { currentBalance: 0 });
-        } else {
-            setMemberWalletBalanceDetails({ currentBalance: 0 });
-        }
-
-        // Stabilize balance to prevent flickering
-        if (stableBalance.current === null) {
-            // Initialize on first load
-            stableBalance.current = newBalance;
-        } else if (stableBalance.current === newBalance) {
-            balanceChangeCount.current = 0; // Reset counter when stable
-        } else {
-            balanceChangeCount.current += 1;
-            // Only update stable state after 2 consecutive same values
-            if (balanceChangeCount.current >= 2) {
-                stableBalance.current = newBalance;
-                balanceChangeCount.current = 0;
-            }
-        }
-    }
-
-
     useEffect(() => {
         if (!memberId) return;
 
         // Clear stable values when member changes
         stableNextLevel.current = null;
-        stableBalance.current = null;
         nextLevelChangeCount.current = 0;
-        balanceChangeCount.current = 0;
 
-        const runInitial = async () => {
-            await refreshMemberData();
-            await updateMemberBalance();
-        };
-
-        runInitial();
+        refreshMemberData();
 
         const interval = setInterval(() => {
             refreshMemberData();
-            updateMemberBalance();
         }, 20000); // every 20 seconds
 
         return () => clearInterval(interval);
     }, [memberId]); // Only depend on memberId to prevent cascading effects
 
+    useEffect(() => {
+        if (balanceRefreshKey) {
+            void refreshAll();
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [balanceRefreshKey]);
 
-    if (!selectedMember) {
-        return (
-            <View style={styles.emptyState}>
-                <Text style={styles.emptyText}>
-                    Please select a member to view cashouts.
-                </Text>
-            </View>
-        );
-    }
+    const blocked = Boolean(eligibility && !eligibility.canBorrow);
 
-    // Use stable values to prevent flickering
-    const nextLevel = stableNextLevel.current || selectedMember?.next_level?.toLowerCase() || "pending";
-    const currentBalance = stableBalance.current !== null ? stableBalance.current : memberWalletBalanceDetails?.currentBalance || 0;
+    const formatKes = (value: number) =>
+        `KES ${value.toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-    // ---- Case: Needs Liveness ----
-    if (nextLevel === "liveness") {
-        return (
-            <View style={{ alignItems: "center", paddingTop: 20 }}>
-                <Text style={{ fontSize: 18, textAlign: "center", marginBottom: 16 }}>
-                    You need to take a liveness test to proceed.
-                </Text>
+    /** Short line shown under the button. */
+    const blockedSummary = (): string | null => {
+        if (!eligibility || eligibility.canBorrow) {
+            return null;
+        }
+        switch (eligibility.code) {
+            case "PENDING_APPLICATION":
+                return "Pending loan application";
+            case "LIMIT_INSUFFICIENT":
+                return "Credit limit below the minimum borrowable amount";
+            case "NO_CREDIT_LIMIT":
+                return "No credit limit available";
+            case "MEMBER_STATUS":
+                return "Member account cannot borrow";
+            default:
+                return "Member cannot borrow right now";
+        }
+    };
 
-                <TouchableOpacity
-                    onPress={() => {
-                        const url = `https://dev.edairy.africa/registration/liveness-check/${selectedMember?.uuid}`;
-                        navigation.navigate("Members" as never, {
-                            screen: "LivenessCheck",
-                            params: { url },
-                        } as never);
-                    }}
-                    style={styles.livenessButton}
-                >
-                    <MaterialIcons name="videocam" size={22} color="#fff" style={{ marginRight: 8 }} />
-                    <Text style={styles.livenessButtonText}>Proceed to Liveness Test</Text>
-                </TouchableOpacity>
-            </View>
-        );
-    }
+    /** Full explanation from the API, with the figures that matter for this reason. */
+    const showBlockedDetails = () => {
+        if (!eligibility || eligibility.canBorrow) {
+            return;
+        }
+        const lines: string[] = [eligibility.reason || "This member cannot borrow right now."];
+        const pending = eligibility.pendingApplication;
+        if (eligibility.code === "PENDING_APPLICATION" && pending) {
+            lines.push(
+                "",
+                `Application #${pending.id}`,
+                `Status: ${String(pending.status).replace(/_/g, " ").toLowerCase()}`,
+                `Requested: ${formatKes(Number(pending.requested_amount) || 0)}`
+            );
+        }
+        if (eligibility.code === "LIMIT_INSUFFICIENT" || eligibility.code === "NO_CREDIT_LIMIT") {
+            const shortfall = Math.max(0, eligibility.minLoanAmount - eligibility.availableCredit);
+            lines.push(
+                "",
+                `Credit limit: ${formatKes(eligibility.availableCredit)}`,
+                `Minimum to borrow: ${formatKes(eligibility.minLoanAmount)}`,
+                `Shortfall: ${formatKes(shortfall)}`,
+                "",
+                "Milk delivered by the member raises the credit limit."
+            );
+        }
+        Alert.alert("Cannot Request Cashout", lines.join("\n"));
+    };
 
-    // ---- Case: Wallet too low ----
-    if (currentBalance <= 500) {
+    const handleCashoutPress = () => {
+        if (blocked) {
+            showBlockedDetails();
+            return;
+        }
+        setIsCashoutModalVisible(true);
+    };
+
+    const renderBalanceCard = () => (
+        <MemberBalanceCard
+            balances={balances}
+            refreshing={refreshingBalances}
+            error={balancesError}
+            onRefresh={() => void refreshAll()}
+            rows={[
+                {
+                    // One line: credit limit (credit rate) / member balance (default rate).
+                    key: "creditLimit",
+                    label: "Credit limit",
+                    value: eligibility?.creditLimit ?? balances?.creditLimit,
+                    unit: "KES",
+                    display: (() => {
+                        const limit = eligibility?.creditLimit ?? balances?.creditLimit;
+                        const fmt = (v: number) =>
+                            v.toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                        if (limit == null) return "N/A";
+                        const bal = eligibility?.creditLimitDefault;
+                        return bal != null ? `KES ${fmt(limit)} / ${fmt(bal)}` : `KES ${fmt(limit)}`;
+                    })(),
+                },
+            ]}
+            actionLabel="Request Cashout / Loan"
+            onActionPress={handleCashoutPress}
+            actionDisabled={blocked}
+            actionNote={blockedSummary()}
+            onActionNotePress={blocked ? showBlockedDetails : undefined}
+        />
+    );
+
+    const renderCashoutModal = () => (
+        <CashoutRequestModal
+            visible={isCashoutModalVisible}
+            onClose={() => setIsCashoutModalVisible(false)}
+            onSubmit={async () => {
+                await refreshAll();
+                if (onRefresh) {
+                    onRefresh();
+                }
+            }}
+            selectedMember={selectedMember}
+            memberId={memberId}
+            creditLimit={eligibility?.creditLimit ?? balances?.creditLimit ?? null}
+            chargePerLitre={eligibility?.chargePerLitre ?? null}
+            advanceRate={eligibility?.advanceRate ?? null}
+            maxRequest={eligibility?.maxRequest ?? null}
+            creditLimitDefault={eligibility?.creditLimitDefault ?? null}
+            defaultRate={eligibility?.defaultRate ?? null}
+            supportPhone={eligibility?.supportPhone ?? null}
+        />
+    );
+
+    const renderContent = () => {
+        if (!selectedMember) {
+            return (
+                <View style={styles.emptyState}>
+                    <Text style={styles.emptyText}>
+                        Please select a member to view cashouts.
+                    </Text>
+                </View>
+            );
+        }
+
+        // Use stable values to prevent flickering
+        const nextLevel = stableNextLevel.current || selectedMember?.next_level?.toLowerCase() || "";
+
+        // ---- Case: Needs Liveness ----
+        if (nextLevel === "liveness") {
+            return (
+                <View style={{ alignItems: "center", paddingTop: 20 }}>
+                    <Text style={{ fontSize: 18, textAlign: "center", marginBottom: 16 }}>
+                        You need to take a liveness test to proceed.
+                    </Text>
+
+                    <TouchableOpacity
+                        onPress={() => {
+                            const url = `https://dev.edairy.africa/registration/liveness-check/${selectedMember?.uuid}`;
+                            navigation.navigate("Members" as never, {
+                                screen: "LivenessCheck",
+                                params: { url },
+                            } as never);
+                        }}
+                        style={styles.livenessButton}
+                    >
+                        <MaterialIcons name="videocam" size={22} color="#fff" style={{ marginRight: 8 }} />
+                        <Text style={styles.livenessButtonText}>Proceed to Liveness Test</Text>
+                    </TouchableOpacity>
+                </View>
+            );
+        }
+
+        // ---- Case: Needs admin verification ----
         if (nextLevel === "admin_verify") {
             return (
                 <View style={styles.warningContainer}>
@@ -210,86 +318,18 @@ const MemberCashoutActions: React.FC<MemberCashoutActionsProps> = ({
             );
         }
 
-        if (nextLevel?.toLowerCase() === "loan") {
-            return (
-                <View style={styles.emptyState}>
-                    <Text style={{ fontSize: 20, paddingTop: 12, textAlign: "center" }}>
-                        You can Request for a cashout for this Member
-                    </Text>
+        // ---- Default: credit limit + cashout request (eligibility from the API) ----
+        return <View>{renderBalanceCard()}</View>;
+    };
 
-                    <TouchableOpacity
-                        style={styles.cashoutButton}
-                        onPress={() => setIsCashoutModalVisible(true)}
-                    >
-                        <MaterialIcons name="account-balance-wallet" size={20} color="#fff" />
-                        <Text style={styles.cashoutButtonText}>Request Cashout</Text>
-                    </TouchableOpacity>
-
-                    <CashoutFormModal
-                        visible={isCashoutModalVisible}
-                        onClose={() => setIsCashoutModalVisible(false)}
-                        onSubmit={async ({ cashout }) => {
-                            // Optionally show a toast or loader
-                            await updateMemberBalance(); // 👈 instantly refresh wallet balance
-                            if (onRefresh) onRefresh();  // if parent list also needs refresh
-                        }}
-                        selectedMember={selectedMember}
-                        memberId={memberId}
-                        customer_type={customer_type}
-                    />
-                </View>
-            );
-        }
-
-        if (nextLevel?.toLowerCase() === "pending") {
-            return (
-                <View style={styles.emptyState}>
-                    <Text>User Pending. Please See later</Text>
-                </View>
-            );
-        }
-
-        return (
-            <View style={styles.emptyState}>
-                <Text style={styles.emptyText}>
-                    Next level is "{nextLevel}". Please Wait or come back later.
-                </Text>
-            </View>
-        );
-    }
-
-    // ---- Default: Wallet Transfer ----
+    // Rendered outside the branches so a background refresh that changes the
+    // branch can't unmount the modal mid-OTP.
     return (
-        <View>
-            <MemberWalletTransfer
-                memberId={memberId}
-                walletBalance={currentBalance}
-            />
-            {(
-                <View style={{ marginBottom: 10 }}>
-                    <TouchableOpacity
-                        style={styles.cashoutButtonContainer}
-                        onPress={() => setIsCashoutModalVisible(true)}
-                    >
-                        <MaterialIcons name="account-balance-wallet" size={20} color="#16a34a" />
-                        <Text style={styles.cashoutButtonText2}>Request Cashout</Text>
-                    </TouchableOpacity>
-
-                    <CashoutFormModal
-                        visible={isCashoutModalVisible}
-                        onClose={() => setIsCashoutModalVisible(false)}
-                        onSubmit={({ cashout }) => {
-                            if (onRefresh) onRefresh();
-                        }}
-                        selectedMember={selectedMember}
-                        memberId={memberId}
-                        customer_type={customer_type}
-                    />
-                </View>
-            )}
-        </View>
+        <>
+            {renderContent()}
+            {selectedMember ? renderCashoutModal() : null}
+        </>
     );
-
 };
 
 export default MemberCashoutActions;
@@ -302,7 +342,7 @@ const styles = StyleSheet.create({
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
-        backgroundColor: "#0f766e",
+        backgroundColor: "#1E88E5",
         paddingVertical: 14,
         paddingHorizontal: 24,
         borderRadius: 30,
@@ -343,15 +383,6 @@ const styles = StyleSheet.create({
         elevation: 2,
     },
     notifyButtonText: { color: "#fff", fontSize: 15, fontWeight: "600" },
-    cashoutButton: {
-        flexDirection: "row",
-        alignItems: "center",
-        backgroundColor: "#16a34a",
-        paddingVertical: 12,
-        paddingHorizontal: 20,
-        borderRadius: 8,
-    },
-    cashoutButtonText: { color: "#fff", fontWeight: "600", fontSize: 16, marginLeft: 8 },
     cashoutButtonContainer: {
         alignSelf: "flex-end", // floats to the right
         flexDirection: "row",
@@ -359,11 +390,10 @@ const styles = StyleSheet.create({
         marginTop: 8,
     },
     cashoutButtonText2: {
-        color: "#16a34a", // blue
+        color: "#1E88E5",
         fontStyle: "italic", // italicized
         fontWeight: "600", // semibold
         textDecorationLine: "underline", // underlined
         marginLeft: 4, // small spacing from icon
     },
-
 });

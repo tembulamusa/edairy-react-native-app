@@ -1,448 +1,567 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
     View,
     Text,
-    FlatList,
     StyleSheet,
     TouchableOpacity,
     ActivityIndicator,
     Alert,
+    Dimensions,
+    ScrollView,
+    Linking,
 } from "react-native";
-import AcceptanceModal from "../../components/modals/AcceptanceModal";
+import DateTimePicker from "@react-native-community/datetimepicker";
+import DropDownPicker from "react-native-dropdown-picker";
+import { getDropdownPickerModalProps } from "../../styles";
+import { resolveDropDownPickerValue } from "../../utils/dropdownItems";
 import makeRequest from "../../components/utils/makeRequest";
+import CashoutRequestModal from "../modals/CashoutRequestModal";
+import { DEFAULT_CASHOUT_SUPPORT_PHONE, fetchMemberCreditEligibility } from "../../services/cashoutService";
+
+type Props = {
+    memberId: number;
+    /** Increment to refetch now (e.g. right after a cashout request or pull-to-refresh). */
+    refreshKey?: number;
+};
+
+type Tab = "cashouts" | "transactions";
 
 type Cashout = {
     id: string;
-    amount: string;
-    created_at?: string;
-    status: string;
-    phone?: string;
-    uuid?: string;
-    astra_remarks?: any;
+    applicationNo: string;
+    amount: number;
+    date: string | null;
+    rawStatus: string;
+    label: string;
+    message: string;
 };
 
 type Transaction = {
     id: string;
-    amount: string;
-    transaction_type: string;
-    created_at?: string;
+    date: string | null;
+    kind: string; // disbursed | cost | repaid
+    label: string;
+    amount: number;
+    status: string;
+    contractNo: string;
+    reference: string;
 };
 
-type Props = {
-    memberId: number;
+type TransactionTotals = {
+    disbursed: number;
+    cost: number;
+    repaid: number;
+    outstanding: number;
 };
 
-const CashoutsListComponent: React.FC<Props> = ({ memberId }) => {
-    const [loading, setLoading] = useState(false);
+/** The selected tab's list scrolls inside this height, so filters and totals stay on screen. */
+const LIST_MAX_HEIGHT = Math.round(Dimensions.get("window").height * 0.4);
+
+const CASHOUT_STATES = ["Any", "Awaiting OTP", "Processing", "Disbursed", "Settled", "Cancelled", "Rejected"];
+const CASHOUT_STATE_ITEMS = CASHOUT_STATES.map((s) => ({ label: s === "Any" ? "Any status" : s, value: s }));
+
+/** YYYY-MM-DD in local time (the API filters on this). */
+function toApiDate(d: Date): string {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function kes(value: number): string {
+    return `KES ${value.toLocaleString("en-KE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function shortDate(value: string | null): string {
+    if (!value) return "";
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString();
+}
+
+/** Loan application status (as on the admin) → cashout state label and note. */
+function describeApplicationStatus(r: any): { label: string; message: string } {
+    if (String(r?.contract_status || "").toUpperCase() === "SETTLED") {
+        return { label: "Settled", message: "This cashout has been fully repaid and settled." };
+    }
+    const reason = String(r?.rejected_reason || "").trim();
+    switch (String(r?.status || "").toUpperCase()) {
+        case "DRAFT":
+            return { label: "Awaiting OTP", message: "Waiting for OTP confirmation. Tap to resend the OTP and confirm it." };
+        case "SUBMITTED":
+        case "UNDER_REVIEW":
+            return { label: "Processing", message: "The request is being reviewed." };
+        case "APPROVED":
+            return { label: "Processing", message: "Approved and queued; the money is being sent via M-Pesa." };
+        case "DISBURSED":
+            return { label: "Disbursed", message: "Money sent to the member." };
+        case "REJECTED":
+            return { label: "Rejected", message: reason || "The request was rejected." };
+        case "CANCELLED":
+            return { label: "Cancelled", message: reason || "The request was cancelled." };
+        default:
+            return { label: String(r?.status || "Unknown"), message: reason };
+    }
+}
+
+/** Same palette as the desktop: draft (awaiting OTP) orange, approved/processing blue, disbursed green,
+ * settled diminished grey, rejected/cancelled greyed red. */
+const STATE_COLOR: Record<string, string> = {
+    "Awaiting OTP": "#EA580C",
+    Processing: "#1E88E5",
+    Disbursed: "#16A34A",
+    Settled: "#9CA3AF",
+    Cancelled: "#C08484",
+    Rejected: "#C08484",
+};
+
+const KIND_SIGN: Record<string, string> = {
+    disbursed: "",
+    cost: "+",
+    repaid: "−",
+};
+
+const CashoutsListComponent: React.FC<Props> = ({ memberId, refreshKey }) => {
+    const [tab, setTab] = useState<Tab>("cashouts");
+    const [fromDate, setFromDate] = useState<Date | null>(null);
+    const [toDate, setToDate] = useState<Date | null>(null);
+    const [picker, setPicker] = useState<"from" | "to" | null>(null);
+    // Status filter applies to cashouts only; transactions are filtered by date only.
+    const [cashoutState, setCashoutState] = useState("Any");
+    const [stateOpen, setStateOpen] = useState(false);
+
     const [cashouts, setCashouts] = useState<Cashout[]>([]);
     const [transactions, setTransactions] = useState<Transaction[]>([]);
-    const [activeCashout, setActiveCashout] = useState<Cashout | null>(null);
-    const [modalVisible, setModalVisible] = useState(false);
-    const [activeTab, setActiveTab] = useState<"cashouts" | "transactions">("cashouts");
+    const [txTotals, setTxTotals] = useState<TransactionTotals | null>(null);
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [resume, setResume] = useState<Cashout | null>(null);
+    // Who to call when a cashout stays in Processing (from the API's cashout settings).
+    const [supportPhone, setSupportPhone] = useState(DEFAULT_CASHOUT_SUPPORT_PHONE);
 
-    const initialFetchDone = useRef(false);
+    useEffect(() => {
+        let alive = true;
+        fetchMemberCreditEligibility(memberId)
+            .then((e) => {
+                if (alive && e?.supportPhone) setSupportPhone(e.supportPhone);
+            })
+            .catch(() => {});
+        return () => {
+            alive = false;
+        };
+    }, [memberId]);
 
-    /** --------------------------
-     * Fetch Cashouts
-     -------------------------- */
-    const fetchCashouts = async (showLoading = false) => {
-        if (!memberId) return;
-        if (showLoading) setLoading(true);
-
-        try {
-            const [status, response] = await makeRequest({
-                url: `user-loans?memberId=${memberId}`,
-                method: "GET",
-            });
-
-            if ([200, 201].includes(status) && response?.loans) {
-                setCashouts(response.loans);
-            } else {
-                setCashouts([]);
-            }
-        } catch (err) {
-            console.error("Error fetching cashouts", err);
-            Alert.alert("Error", "Failed to fetch cashouts.");
-        } finally {
-            if (showLoading) setLoading(false);
-        }
+    const callSupport = () => {
+        const tel = `tel:${supportPhone.replace(/[^0-9+]/g, "")}`;
+        Linking.openURL(tel).catch(() => Alert.alert("Call support", `Please call ${supportPhone}.`));
     };
 
-    /** --------------------------
-     * Fetch Transactions
-     -------------------------- */
-    const fetchTransactions = async () => {
-        if (!memberId) return;
+    // Polling reads filters through refs so it always uses the current values.
+    const filtersRef = useRef({ from: fromDate, to: toDate });
+    filtersRef.current = { from: fromDate, to: toDate };
 
+    const dateQuery = () => {
+        const { from, to } = filtersRef.current;
+        return (from ? `&date_from=${toApiDate(from)}` : "") + (to ? `&date_to=${toApiDate(to)}` : "");
+    };
+
+    const fetchCashouts = async () => {
+        // Same endpoint as the admin frontend's Loan Applications list, filtered to this member.
+        const [status, response] = await makeRequest({
+            url: `loan-module/applications?member_id=${memberId}&limit=200${dateQuery()}`,
+            method: "GET",
+            suppressNetworkAlert: true,
+        });
+        if (![200, 201].includes(status) || !Array.isArray(response?.data)) {
+            throw new Error(response?.error || response?.Error || `Could not load cashouts (HTTP ${status}).`);
+        }
+        setCashouts(
+            response.data
+                .filter((r: any) => !r.source || String(r.source).toUpperCase() === "MOBILE")
+                .map((r: any) => {
+                    const { label, message } = describeApplicationStatus(r);
+                    return {
+                        id: String(r.id),
+                        applicationNo: String(r.application_no ?? ""),
+                        amount: Number(r.requested_amount ?? r.approved_amount ?? 0) || 0,
+                        date: r.date_applied || r.created_at || null,
+                        rawStatus: String(r.status ?? ""),
+                        label,
+                        message,
+                    };
+                })
+        );
+    };
+
+    const fetchTransactions = async () => {
+        // GET /api/loan-module/mobile/transactions — money only: loan disbursed, cost on loan, loan repaid.
+        const [status, response] = await makeRequest({
+            url: `loan-module/mobile/transactions?member_id=${memberId}${dateQuery()}`,
+            method: "GET",
+            suppressNetworkAlert: true,
+        });
+        if (![200, 201].includes(status) || !Array.isArray(response?.data)) {
+            throw new Error(response?.error || response?.Error || `Could not load transactions (HTTP ${status}).`);
+        }
+        setTransactions(
+            response.data.map((t: any) => ({
+                id: String(t.id),
+                date: t.date ?? null,
+                kind: String(t.kind ?? ""),
+                label: String(t.label ?? t.type ?? ""),
+                amount: Number(t.amount ?? 0) || 0,
+                status: String(t.status ?? ""),
+                contractNo: String(t.contract_no ?? ""),
+                reference: String(t.reference ?? ""),
+            }))
+        );
+        const tt = response?.totals ?? {};
+        setTxTotals({
+            disbursed: Number(tt.disbursed ?? 0) || 0,
+            cost: Number(tt.cost ?? 0) || 0,
+            repaid: Number(tt.repaid ?? 0) || 0,
+            outstanding: Number(tt.outstanding ?? 0) || 0,
+        });
+    };
+
+    const load = async (showSpinner: boolean) => {
+        if (!memberId) return;
+        if (showSpinner) setLoading(true);
         try {
-            const [status, response] = await makeRequest({
-                url: `member-loan-transactions?member_id=${memberId}`,
-                method: "GET",
-            });
-            if ([200, 201].includes(status)) {
-                setTransactions(response?.data || []);
-            } else {
-                setTransactions([]);
-            }
-        } catch (err) {
-            console.error("Error fetching transactions", err);
+            await Promise.all([fetchCashouts(), fetchTransactions()]);
+            setError(null);
+        } catch (e: any) {
+            console.warn("[Cashouts]", e);
+            setError(e?.message || "Could not load cashouts.");
+        } finally {
+            if (showSpinner) setLoading(false);
         }
     };
 
     useEffect(() => {
-        initialFetchDone.current = false;
-
-        const fetchData = async () => {
-            await fetchCashouts(!initialFetchDone.current);
-            await fetchTransactions();
-            initialFetchDone.current = true;
-        };
-
-        fetchData();
-        const interval = setInterval(fetchData, 15000);
+        setCashouts([]);
+        setTransactions([]);
+        setTxTotals(null);
+        void load(true);
+        const interval = setInterval(() => void load(false), 15000);
         return () => clearInterval(interval);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [memberId]);
 
-    /*
-    * --------------------------
-        * Render Cashout Item
-        -------------------------- 
-    */
-    const renderCashoutItem = ({ item }: { item: Cashout }) => {
-        const isAwaitingAcceptance =
-            item.status?.toLowerCase() === "awaitingacceptance";
-        const isProcessed = item.status?.toLowerCase() === "processed";
-        const isFailed = item.status?.toLowerCase().includes("failed");
+    useEffect(() => {
+        void load(true);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [fromDate, toDate]);
 
+    useEffect(() => {
+        if (refreshKey) void load(false);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [refreshKey]);
 
-        return (
-            <View style={[styles.card, isFailed && styles.cardFailed]}>
-                <View>
-                    <Text
-                        style={[
-                            styles.amount,
-                            isAwaitingAcceptance && styles.statusAwaiting,
-                        ]}
-                    >
-                        {item.amount} KES
-                    </Text>
-                    <Text
-                        style={[
-                            styles.date,
-                            isAwaitingAcceptance && styles.statusAwaiting,
-                        ]}
-                    >
-                        {item.created_at
-                            ? new Date(item.created_at).toLocaleDateString()
-                            : ""}
-                    </Text>
+    const visibleCashouts = useMemo(
+        () => (cashoutState === "Any" ? cashouts : cashouts.filter((c) => c.label === cashoutState)),
+        [cashouts, cashoutState]
+    );
+    const visibleTransactions = transactions;
 
-                </View>
+    const onPickDate = (_e: any, selected?: Date) => {
+        const which = picker;
+        setPicker(null);
+        if (!selected || !which) return;
+        const day = new Date(selected.getFullYear(), selected.getMonth(), selected.getDate());
+        if (which === "from") {
+            setFromDate(day);
+            if (toDate && day > toDate) setToDate(day);
+        } else {
+            setToDate(day);
+            if (fromDate && day < fromDate) setFromDate(day);
+        }
+    };
 
-                <View style={styles.rightColumn}>
-                    <Text
-                        style={[
-                            styles.status,
-                            item.status === "completed"
-                                ? styles.statusCompleted
-                                : item.status && item.status.toLowerCase().includes("failed")
-                                    ? styles.statusFailed
-                                    : isProcessed
-                                        ? styles.statusProcessed
-                                        : isAwaitingAcceptance
-                                            ? styles.statusAwaiting
-                                            : styles.statusOngoing,
-                        ]}
-                    >
-                        {isProcessed ? "Done" : item.status}
-                    </Text>
+    const openCashout = (c: Cashout) => {
+        if (c.label === "Awaiting OTP") {
+            setResume(c);
+            return;
+        }
+        const details = [c.message, c.applicationNo ? `Ref: ${c.applicationNo}` : ""].filter(Boolean);
+        if (c.label === "Processing") {
+            Alert.alert(
+                `${kes(c.amount)} — ${c.label}`,
+                [...details, "", `In case you need support, contact ${supportPhone}.`].join("\n"),
+                [
+                    { text: "Close", style: "cancel" },
+                    { text: `Call ${supportPhone}`, onPress: callSupport },
+                ]
+            );
+            return;
+        }
+        Alert.alert(`${kes(c.amount)} — ${c.label}`, details.join("\n"));
+    };
 
+    /* ---------- filters ---------- */
+    const renderFilters = () => (
+        <View style={styles.filters}>
+            <View style={styles.filterRow}>
+                <TouchableOpacity style={styles.dateChip} onPress={() => setPicker("from")}>
+                    <Text style={styles.chipLabel}>From</Text>
+                    <Text style={styles.chipValue} numberOfLines={1}>{fromDate ? fromDate.toDateString() : "Any date"}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.dateChip} onPress={() => setPicker("to")}>
+                    <Text style={styles.chipLabel}>To</Text>
+                    <Text style={styles.chipValue} numberOfLines={1}>{toDate ? toDate.toDateString() : "Any date"}</Text>
+                </TouchableOpacity>
+                {fromDate || toDate ? (
                     <TouchableOpacity
-                        style={[
-                            styles.actionButton,
-                            isAwaitingAcceptance && {
-                                backgroundColor: "#00b341",
-                            },
-                            isFailed && {
-                                backgroundColor: "#dc2626",
-                            },
-                        ]}
                         onPress={() => {
-                            setActiveCashout(item);
-                            if (isAwaitingAcceptance) {
-                                setModalVisible(true);
-                            } else if (isFailed && item.astra_remarks) {
-                                // Show astra_remarks message for failed cashouts
-                                let errorMessage = "Cashout failed.";
-                                try {
-                                    const remarks = typeof item.astra_remarks === 'string'
-                                        ? JSON.parse(item.astra_remarks)
-                                        : item.astra_remarks;
-
-                                    if (remarks?.message) {
-                                        errorMessage = remarks.message;
-                                    } else if (remarks?.details?.message) {
-                                        errorMessage = remarks.details.message;
-                                    } else if (remarks?.details?.errors && Array.isArray(remarks.details.errors)) {
-                                        errorMessage = remarks.details.errors.join('\n');
-                                    }
-                                } catch (e) {
-                                    // If parsing fails, use the raw astra_remarks
-                                    errorMessage = typeof item.astra_remarks === 'string'
-                                        ? item.astra_remarks
-                                        : JSON.stringify(item.astra_remarks);
-                                }
-
-                                Alert.alert(
-                                    "Transaction Failed",
-                                    errorMessage
-                                );
-                            } else {
-                                Alert.alert(
-                                    "Info",
-                                    "No action available for this cashout at the moment. Please wait."
-                                );
-                            }
+                            setFromDate(null);
+                            setToDate(null);
                         }}
+                        style={styles.clearButton}
                     >
-                        <Text style={styles.actionButtonText}>View</Text>
+                        <Text style={styles.clearText}>✕</Text>
                     </TouchableOpacity>
+                ) : null}
+            </View>
+            {tab === "cashouts" ? (
+                <View style={styles.statusRow}>
+                    <View style={{ flex: 1 }}>
+                        <DropDownPicker
+                            {...getDropdownPickerModalProps("Cashout status")}
+                            open={stateOpen}
+                            value={cashoutState}
+                            items={CASHOUT_STATE_ITEMS}
+                            setOpen={setStateOpen}
+                            setValue={(cb) => setCashoutState(resolveDropDownPickerValue(cb, cashoutState) ?? "Any")}
+                            style={styles.statusDropdown}
+                            textStyle={{ fontSize: 13 }}
+                        />
+                    </View>
                 </View>
+            ) : null}
+            {picker ? (
+                <DateTimePicker
+                    value={(picker === "from" ? fromDate : toDate) ?? new Date()}
+                    mode="date"
+                    display="default"
+                    maximumDate={new Date()}
+                    onChange={onPickDate}
+                />
+            ) : null}
+        </View>
+    );
+
+    /* ---------- lists (plain scroll views: no nested VirtualizedList) ---------- */
+    const renderCashoutRow = (c: Cashout) => (
+        <TouchableOpacity key={c.id} style={styles.row} onPress={() => openCashout(c)} activeOpacity={0.7}>
+            <View style={{ flex: 1 }}>
+                <Text style={styles.rowAmount}>{kes(c.amount)}</Text>
+                <Text style={styles.rowSub}>{shortDate(c.date)}</Text>
+            </View>
+            <View style={styles.rowRight}>
+                <Text style={[styles.rowState, { color: STATE_COLOR[c.label] ?? "#374151" }]}>{c.label}</Text>
+                <Text style={styles.rowAction}>{c.label === "Awaiting OTP" ? "Confirm OTP ›" : "View ›"}</Text>
+            </View>
+        </TouchableOpacity>
+    );
+
+    const renderTransactionRow = (t: Transaction) => (
+        <TouchableOpacity
+            key={t.id}
+            style={styles.row}
+            activeOpacity={0.7}
+            onPress={() =>
+                Alert.alert(
+                    t.label,
+                    [kes(t.amount), shortDate(t.date), t.status, t.contractNo ? `Loan ${t.contractNo}` : "", t.reference ? `Ref ${t.reference}` : ""]
+                        .filter(Boolean)
+                        .join("\n")
+                )
+            }
+        >
+            <View style={{ flex: 1 }}>
+                <Text style={styles.rowTitle}>{t.label}</Text>
+                <Text style={styles.rowSub}>{shortDate(t.date)}</Text>
+            </View>
+            <Text
+                style={[
+                    styles.rowAmount,
+                    t.kind === "repaid" && { color: "#16a34a" },
+                    t.kind === "cost" && { color: "#b45309" },
+                ]}
+            >
+                {KIND_SIGN[t.kind] ?? ""}
+                {kes(t.amount)}
+            </Text>
+        </TouchableOpacity>
+    );
+
+    const renderList = () => {
+        if (loading) {
+            return (
+                <View style={styles.center}>
+                    <ActivityIndicator size="large" color="#1E88E5" />
+                </View>
+            );
+        }
+        const rows = tab === "cashouts" ? visibleCashouts : visibleTransactions;
+        if (rows.length === 0) {
+            return (
+                <View style={styles.center}>
+                    <Text style={styles.emptyText}>
+                        {error ??
+                            (tab === "cashouts" ? "No cashouts for the selected filters." : "No transactions for the selected dates.")}
+                    </Text>
+                </View>
+            );
+        }
+        return (
+            <ScrollView style={{ maxHeight: LIST_MAX_HEIGHT }} nestedScrollEnabled showsVerticalScrollIndicator>
+                {tab === "cashouts"
+                    ? visibleCashouts.map(renderCashoutRow)
+                    : visibleTransactions.map(renderTransactionRow)}
+            </ScrollView>
+        );
+    };
+
+    /* ---------- totals (per tab, for the selected period/status) ---------- */
+    const TotalRow = ({ label, value, color, bold }: { label: string; value: string; color?: string; bold?: boolean }) => (
+        <View style={[styles.totalRow, bold && styles.totalGrand]}>
+            <Text style={bold ? styles.totalGrandLabel : styles.totalLabel}>{label}</Text>
+            <Text style={[bold ? styles.totalGrandValue : styles.totalValue, color ? { color } : null]}>{value}</Text>
+        </View>
+    );
+
+    const renderCashoutTotals = () => {
+        const sum = (label?: string) =>
+            visibleCashouts.filter((c) => !label || c.label === label).reduce((t, c) => t + c.amount, 0);
+        const count = (label: string) => visibleCashouts.filter((c) => c.label === label).length;
+        return (
+            <View style={styles.totals}>
+                <Text style={styles.totalsTitle}>
+                    Cashout totals{fromDate || toDate || cashoutState !== "Any" ? " (filtered)" : ""} · {visibleCashouts.length}
+                </Text>
+                <TotalRow label={`Disbursed (${count("Disbursed")})`} value={kes(sum("Disbursed"))} color="#16a34a" />
+                <TotalRow label={`Processing (${count("Processing")})`} value={kes(sum("Processing"))} />
+                <TotalRow label={`Awaiting OTP (${count("Awaiting OTP")})`} value={kes(sum("Awaiting OTP"))} color="#d97706" />
+                <TotalRow
+                    label={`Cancelled / rejected (${count("Cancelled") + count("Rejected")})`}
+                    value={kes(sum("Cancelled") + sum("Rejected"))}
+                    color="#9ca3af"
+                />
+                <TotalRow label="Total raised" value={kes(sum())} bold />
             </View>
         );
     };
 
-    /** --------------------------
-     * Render Transaction Item
-     -------------------------- */
-    const renderTransactionItem = ({ item }: { item: Transaction }) => (
-        <View style={styles.card}>
-            <View>
-                <Text style={styles.amount}>{item.amount} KES</Text>
-                <Text style={styles.date}>
-                    {item.created_at
-                        ? new Date(item.created_at).toLocaleDateString()
-                        : ""}
+    const renderTransactionTotals = () => {
+        const sumKind = (kind: string) => visibleTransactions.filter((t) => t.kind === kind).reduce((s, t) => s + t.amount, 0);
+        const disbursed = sumKind("disbursed");
+        const cost = sumKind("cost");
+        const repaid = sumKind("repaid");
+        return (
+            <View style={styles.totals}>
+                <Text style={styles.totalsTitle}>
+                    Transaction totals{fromDate || toDate ? " (filtered)" : ""} ·{" "}
+                    {visibleTransactions.length}
                 </Text>
+                <TotalRow label="Loan disbursed" value={kes(disbursed)} />
+                <TotalRow label="Cost on loan" value={kes(cost)} color="#b45309" />
+                <TotalRow label="Loan repaid" value={kes(repaid)} color="#16a34a" />
+                <TotalRow label="Total owed (disbursed + cost − repaid)" value={kes(disbursed + cost - repaid)} bold />
+                {txTotals ? <TotalRow label="Outstanding now (all loans)" value={kes(txTotals.outstanding)} /> : null}
             </View>
-            <Text
-                style={[
-                    styles.status,
-                    item.transaction_type?.toLowerCase() === "credit"
-                        ? styles.statusCompleted
-                        : styles.statusOngoing,
-                ]}
-            >
-                {item.transaction_type}
-            </Text>
-        </View>
-    );
-
-    /** --------------------------
-     * Tab Content Switch
-     -------------------------- */
-    const renderContent = () => {
-        if (activeTab === "cashouts") {
-            return loading ? (
-                <View style={styles.center}>
-                    <ActivityIndicator size="large" color="#0f766e" />
-                    <Text style={{ marginTop: 8, color: "#666" }}>Loading cashouts...</Text>
-                </View>
-            ) : cashouts.length === 0 ? (
-                <View style={styles.emptyState}>
-                    <Text style={styles.emptyText}>No cashouts found for this member.</Text>
-                </View>
-            ) : (
-                <FlatList
-                    data={cashouts}
-                    keyExtractor={(item) => item.id}
-                    renderItem={renderCashoutItem}
-                    contentContainerStyle={{ paddingBottom: 10 }}
-                    scrollEnabled={false}
-                    nestedScrollEnabled={true}
-                />
-            );
-        }
-
-        // Transactions tab
-        return transactions.length === 0 ? (
-            <View style={styles.emptyState}>
-                <Text style={styles.emptyText}>No transactions found for this member.</Text>
-            </View>
-        ) : (
-            <FlatList
-                data={transactions}
-                keyExtractor={(item) => item.id}
-                renderItem={renderTransactionItem}
-                contentContainerStyle={{ paddingBottom: 10 }}
-                scrollEnabled={false}
-                nestedScrollEnabled={true}
-            />
         );
     };
 
     return (
         <View style={styles.container}>
-            {/* Tabs Header */}
-            <View style={styles.tabsContainer}>
-                <TouchableOpacity
-                    style={[
-                        styles.tabButton,
-                        activeTab === "cashouts" && styles.tabButtonActive,
-                    ]}
-                    onPress={() => setActiveTab("cashouts")}
-                >
-                    <Text
-                        style={[
-                            styles.tabText,
-                            activeTab === "cashouts" && styles.tabTextActive,
-                        ]}
-                    >
-                        Cashouts
-                    </Text>
-                </TouchableOpacity>
+            {renderFilters()}
 
-                <TouchableOpacity
-                    style={[
-                        styles.tabButton,
-                        activeTab === "transactions" && styles.tabButtonActive,
-                    ]}
-                    onPress={() => setActiveTab("transactions")}
-                >
-                    <Text
-                        style={[
-                            styles.tabText,
-                            activeTab === "transactions" && styles.tabTextActive,
-                        ]}
-                    >
-                        Transactions
-                    </Text>
-                </TouchableOpacity>
+            <View style={styles.tabs}>
+                {(["cashouts", "transactions"] as Tab[]).map((t) => (
+                    <TouchableOpacity key={t} style={[styles.tab, tab === t && styles.tabActive]} onPress={() => setTab(t)}>
+                        <Text style={[styles.tabText, tab === t && styles.tabTextActive]}>
+                            {t === "cashouts" ? "Cashouts" : "Transactions"}
+                        </Text>
+                    </TouchableOpacity>
+                ))}
             </View>
 
-            {/* Tab Content */}
-            {renderContent()}
+            {renderList()}
+            {!loading ? (tab === "cashouts" ? renderCashoutTotals() : renderTransactionTotals()) : null}
 
-            {activeCashout && (
-                <AcceptanceModal
-                    visible={modalVisible}
-                    activeCashout={activeCashout}
-                    amount={activeCashout.amount}
-                    payableAmount={activeCashout.repayment_amount}
-                    loanuid={activeCashout.uuid || ""}
-                    phone={activeCashout.phone || ""}
-                    onSend={() => setModalVisible(false)}
-                    onClose={() => setModalVisible(false)}
-                />
-            )}
+            <CashoutRequestModal
+                visible={!!resume}
+                memberId={memberId}
+                creditLimit={null}
+                resumeRequest={
+                    resume
+                        ? { applicationId: Number(resume.id), applicationNo: resume.applicationNo, amount: resume.amount }
+                        : null
+                }
+                onClose={() => {
+                    setResume(null);
+                    void load(false);
+                }}
+                onSubmit={() => void load(false)}
+                supportPhone={supportPhone}
+            />
         </View>
     );
 };
 
 export default CashoutsListComponent;
 
-/** --------------------------
- * Styles
- -------------------------- */
 const styles = StyleSheet.create({
     container: {
-        flex: 1,
         backgroundColor: "#fff",
-        paddingHorizontal: 12,
-        paddingTop: 12,
-        paddingBottom: 16,
+        padding: 12,
         borderWidth: 1,
         borderColor: "#e5e7eb",
         borderRadius: 12,
         marginHorizontal: 4,
         marginVertical: 8,
     },
-    tabsContainer: {
+    filters: { marginBottom: 8, gap: 8 },
+    filterRow: { flexDirection: "row", alignItems: "stretch", gap: 8 },
+    dateChip: { flex: 1, flexBasis: 0, minWidth: 0, borderWidth: 1, borderColor: "#d1d5db", borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6 },
+    chipLabel: { fontSize: 11, color: "#6b7280" },
+    chipValue: { fontSize: 13, color: "#111827", fontWeight: "600" },
+    clearButton: { justifyContent: "center", paddingHorizontal: 6 },
+    clearText: { color: "#1E88E5", fontWeight: "600" },
+    statusRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+    statusDropdown: { minHeight: 40, borderColor: "#d1d5db", borderRadius: 10 },
+    tabs: { flexDirection: "row", borderBottomWidth: 1, borderBottomColor: "#e5e7eb", marginBottom: 8 },
+    tab: { flex: 1, alignItems: "center", paddingVertical: 10, borderBottomWidth: 2, borderBottomColor: "transparent" },
+    tabActive: { borderBottomColor: "#1E88E5" },
+    tabText: { fontSize: 14, color: "#6b7280", fontWeight: "500" },
+    tabTextActive: { color: "#1E88E5", fontWeight: "700" },
+    center: { alignItems: "center", justifyContent: "center", paddingVertical: 24 },
+    emptyText: { color: "#6b7280", textAlign: "center" },
+    row: {
         flexDirection: "row",
-        backgroundColor: "#fff",
-        borderBottomWidth: 1,
-        borderBottomColor: "#e5e7eb",
-        marginBottom: 16,
+        alignItems: "center",
+        paddingVertical: 10,
         paddingHorizontal: 4,
+        borderBottomWidth: 1,
+        borderBottomColor: "#f3f4f6",
     },
-    tabButton: {
-        flex: 1,
-        paddingVertical: 12,
-        alignItems: "center",
-        borderBottomWidth: 2,
-        borderBottomColor: "transparent",
+    rowTitle: { fontSize: 14, color: "#111827", fontWeight: "500" },
+    rowAmount: { fontSize: 15, color: "#111827", fontWeight: "700" },
+    rowSub: { fontSize: 12, color: "#6b7280", marginTop: 2 },
+    rowRight: { alignItems: "flex-end" },
+    rowState: { fontSize: 13, fontWeight: "700" },
+    rowAction: { fontSize: 12, color: "#1E88E5", marginTop: 2 },
+    totals: {
+        marginTop: 10,
+        backgroundColor: "#f9fafb",
+        borderWidth: 1,
+        borderColor: "#e5e7eb",
+        borderRadius: 10,
+        padding: 12,
+        gap: 6,
     },
-    tabButtonActive: {
-        borderBottomColor: "#0f766e",
-    },
-    tabText: {
-        fontSize: 16,
-        color: "#6b7280",
-        fontWeight: "500",
-    },
-    tabTextActive: {
-        color: "#0f766e",
-        fontWeight: "700",
-    },
-    card: {
-        backgroundColor: "#fff",
-        padding: 16,
-        borderRadius: 12,
-        marginBottom: 8,
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        shadowColor: "#000",
-        shadowOpacity: 0.05,
-        shadowOffset: { width: 0, height: 2 },
-        shadowRadius: 6,
-        elevation: 2,
-    },
-    cardFailed: {
-        opacity: 0.5,
-        textDecorationLine: "line-through",
-        textDecorationColor: "red",
-    },
-    amount: { fontSize: 16, fontWeight: "600", color: "#111827" },
-    date: { fontSize: 14, color: "#6b7280", marginTop: 4 },
-    rightColumn: { alignItems: "flex-end" },
-    status: { fontSize: 14, fontWeight: "600", textTransform: "capitalize" },
-    statusCompleted: { color: "green" },
-    statusFailed: { color: "red" },
-    statusOngoing: { color: "orange" },
-    processedNote: {
-        marginTop: 6,
-        fontSize: 12,
-        color: "#065f46",
-        fontStyle: "italic",
-    },
-    actionButton: {
-        backgroundColor: "#0f766e",
-        paddingHorizontal: 12,
-        paddingVertical: 6,
-        borderRadius: 6,
-        marginTop: 6,
-    },
-    actionButtonText: { color: "#fff", fontSize: 12, fontWeight: "600" },
-    center: { flex: 1, justifyContent: "center", alignItems: "center" },
-    emptyState: {
-        flex: 1,
-        justifyContent: "center",
-        alignItems: "center",
-        paddingVertical: 40,
-    },
-    emptyText: {
-        fontSize: 16,
-        color: "#6b7280",
-        textAlign: "center",
-        fontWeight: "500",
-    },
-    statusAwaiting: {
-        color: "#b8860b",
-        fontWeight: "700",
-    },
-    statusProcessed: {
-        color: "green",
-        fontWeight: "600",
-    },
+    totalsTitle: { fontSize: 13, fontWeight: "700", color: "#374151", marginBottom: 2 },
+    totalRow: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
+    totalLabel: { fontSize: 13, color: "#4b5563", flexShrink: 1 },
+    totalValue: { fontSize: 13, color: "#111827", fontWeight: "600" },
+    totalGrand: { borderTopWidth: 1, borderTopColor: "#e5e7eb", paddingTop: 8, marginTop: 2 },
+    totalGrandLabel: { fontSize: 14, fontWeight: "700", color: "#111827", flexShrink: 1 },
+    totalGrandValue: { fontSize: 14, fontWeight: "700", color: "#1E88E5" },
 });

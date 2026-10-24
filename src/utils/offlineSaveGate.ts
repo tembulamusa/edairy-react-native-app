@@ -18,7 +18,7 @@ import {
     hasStoreSalesReferenceData,
     loadStoreSalesReferenceDataFromSQLite,
 } from "../services/storeSalesReferenceData";
-import { getMaxOfflineIntakeMs } from "./userPreferences";
+import { getMaxOfflineIntakeMs, DEFAULT_OFFLINE_REFERENCE_SYNC_HOURS } from "./userPreferences";
 import { CORE_DATA_SETTINGS_MESSAGE } from "../services/coreData";
 
 export type OfflineModuleKey = (typeof OFFLINE_REFERENCE_SYNC_KEYS)[number];
@@ -146,7 +146,7 @@ export function getOfflineBlockedMessage(options: {
     }
 
     if (requiresPush) {
-        const hours = options.maxOfflineHours ?? 6;
+        const hours = options.maxOfflineHours ?? DEFAULT_OFFLINE_REFERENCE_SYNC_HOURS;
         return `You have offline records waiting to be pushed. The maximum offline intake time (${hours} hour${hours === 1 ? "" : "s"} since the first unsaved record) has been reached. Connect to the internet so your records can upload automatically before saving more offline.`;
     }
 

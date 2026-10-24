@@ -42,7 +42,7 @@ import {
 } from "../../services/offlineReferenceData";
 import { checkConnectivity } from "../../services/offlineSync";
 import { useSync } from "../../context/SyncContext";
-import { getOfflineReferenceSyncHours } from "../../utils/userPreferences";
+import { getOfflineReferenceSyncHours, DEFAULT_OFFLINE_REFERENCE_SYNC_HOURS } from "../../utils/userPreferences";
 import { formatPendingAge } from "../../utils/offlineSaveGate";
 import DropDownPicker from "react-native-dropdown-picker";
 import { renderDropdownItem } from "../../assets/styles/all";
@@ -57,6 +57,7 @@ import { getTransporterDisplayName, toTransporterDropdownItems } from "../../uti
 import {
     getRouteDisplayName,
     getRouteCenterDisplayName,
+    autoSelectRouteForTransporter,
     toRouteCenterDropdownItems,
     toRouteDropdownItems,
 } from "../../utils/route";
@@ -73,6 +74,7 @@ import {
     buildOfflineCollectionReceipts,
     getPendingReceiptsStorageKey,
 } from "../../utils/memberKilosJournalReceipts";
+import { getDairyName, DEFAULT_DAIRY_NAME } from "../../utils/userPreferences";
 
 const OFFLINE_HEADER_ONLINE = "#1b7f74";
 const OFFLINE_HEADER_OFFLINE = "#dc2626";
@@ -92,20 +94,19 @@ const getDropdownColStyle = (zIndex: number) => ({
     elevation: zIndex / 1000,
 });
 
-const autoSelectRouteForTransporter = (
+const applyTransporterRoute = (
     selectedTransporter: any,
     routes: any[],
     setRouteValue: (value: number) => void,
     setRoute: (route: any) => void
 ) => {
-    if (!selectedTransporter?.route_id || !routes?.length) {
-        return;
-    }
-
-    const matchingRoute = routes.find((route: any) => route.id === selectedTransporter.route_id);
-    if (matchingRoute) {
-        setRouteValue(matchingRoute.id);
-        setRoute(matchingRoute);
+    const selectedRouteId = autoSelectRouteForTransporter(
+        selectedTransporter,
+        routes,
+        setRouteValue
+    );
+    if (selectedRouteId != null) {
+        setRoute(findRouteById(routes, selectedRouteId));
     }
 };
 
@@ -168,6 +169,7 @@ const OfflineMilkCollectionScreen = () => {
         cans: [],
         route_centers: [],
     });
+    const [dairyName, setDairyName] = useState(DEFAULT_DAIRY_NAME);
     const [journalCode, setJournalCode] = useState("");
     const [batchNo, setBatchNo] = useState("");
     const [scaleWeight, setScaleWeight] = useState<number | null>(null);
@@ -220,7 +222,7 @@ const OfflineMilkCollectionScreen = () => {
     const [historyModalVisible, setHistoryModalVisible] = useState(false);
     const [collectionHistory, setCollectionHistory] = useState<any[]>([]);
     const [isPrinting, setIsPrinting] = useState(false);
-    const [offlineSyncHours, setOfflineSyncHours] = useState(6);
+    const [offlineSyncHours, setOfflineSyncHours] = useState(DEFAULT_OFFLINE_REFERENCE_SYNC_HOURS);
 
     const isMountedRef = useRef(true);
     const isRestoringDraftRef = useRef(false);
@@ -260,7 +262,7 @@ const OfflineMilkCollectionScreen = () => {
                 const onlyTransporter = transporters[0];
                 setTransporterValue(onlyTransporter.id);
                 setTransporter(onlyTransporter);
-                autoSelectRouteForTransporter(
+                applyTransporterRoute(
                     onlyTransporter,
                     routes,
                     setRouteValue,
@@ -322,6 +324,7 @@ const OfflineMilkCollectionScreen = () => {
 
     useEffect(() => {
         void getOfflineReferenceSyncHours().then(setOfflineSyncHours);
+        void getDairyName().then(setDairyName);
     }, []);
 
     useFocusEffect(
@@ -356,7 +359,9 @@ const OfflineMilkCollectionScreen = () => {
     } = scaleHook;
 
     // Printer hook for printing operations
-    const printerBluetooth = useBluetoothService({ deviceType: "printer" });
+    // Connect to the built-in InnerPrinter as soon as the screen opens (also asks for Bluetooth
+    // permission on a fresh install), so the first receipt prints without a manual connect.
+    const printerBluetooth = useBluetoothService({ deviceType: "printer", autoConnectOnMount: true });
     const {
         devices: printerDevices,
         connectToDevice: connectToPrinterDevice,
@@ -402,7 +407,7 @@ const OfflineMilkCollectionScreen = () => {
 
             if (draft.routeValue) {
                 setRoute(
-                    (routes || []).find((item: any) => item.id === draft.routeValue) || null
+                    findRouteById(routes, draft.routeValue) || null
                 );
                 const centers = await getRouteCenters(draft.routeValue);
                 if (isMountedRef.current) {
@@ -587,7 +592,7 @@ const OfflineMilkCollectionScreen = () => {
 
     useEffect(() => {
         if (routeValue && Array.isArray(commonData.routes)) {
-            const found = commonData.routes.find((r: any) => r.id === routeValue);
+            const found = findRouteById(commonData.routes, routeValue);
             if (found) {
                 setRoute(found);
             }
@@ -652,6 +657,7 @@ const OfflineMilkCollectionScreen = () => {
                 const centers = await fetchRouteCentersForRoute(routeValue, {
                     logContext: "OfflineMilkCollection",
                     preferOnline: isOnline,
+                    routes: commonData.routes,
                 });
 
                 if (cancelled) {
@@ -660,6 +666,17 @@ const OfflineMilkCollectionScreen = () => {
 
                 setCommonData((prev: any) => ({ ...prev, route_centers: centers }));
                 setCenterItems(toRouteCenterDropdownItems(centers));
+
+                if (centers.length === 0) {
+                    // Every route must have at least one center.
+                    Alert.alert(
+                        "No Center Found",
+                        isOnline
+                            ? "No center was found for the selected route. Every route needs at least one center before milk can be recorded. Ask an admin to add a center for this route."
+                            : "No center is saved offline for the selected route. Connect to the internet once and reselect the route to download its centers.",
+                        [{ text: "OK" }]
+                    );
+                }
 
                 if (centers.length === 1) {
                     const onlyCenter = centers[0];
@@ -721,7 +738,7 @@ const OfflineMilkCollectionScreen = () => {
                 return;
             }
             setTransporter(selectedTransporter);
-            autoSelectRouteForTransporter(
+            applyTransporterRoute(
                 selectedTransporter,
                 commonData.routes || [],
                 setRouteValue,
@@ -946,19 +963,20 @@ const OfflineMilkCollectionScreen = () => {
         }
     }, []);
 
-    const attemptAutoConnectPrinter = useCallback(async (): Promise<boolean> => {
+    /** Connects the InnerPrinter and returns the connected device (null when none). */
+    const attemptAutoConnectPrinter = useCallback(async (): Promise<any | null> => {
         if (!autoConnectInnerPrinter) {
-            return false;
+            return null;
         }
 
         const result = await autoConnectInnerPrinter();
         if (result) {
             await persistLastPrinter(result);
             await new Promise<void>((resolve) => setTimeout(() => resolve(), 1000));
-            return true;
+            return result;
         }
 
-        return false;
+        return null;
     }, [autoConnectInnerPrinter, persistLastPrinter]);
 
     const printReceipt = useCallback(async (receiptText: string, deviceOverride?: any): Promise<boolean> => {
@@ -1081,9 +1099,10 @@ const OfflineMilkCollectionScreen = () => {
 
             if (!connectedPrinter) {
                 try {
+                    // Use the device returned by the connect; screen state still holds the old (null) value.
                     const connected = await attemptAutoConnectPrinter();
-                    if (connected && connectedPrinterDevice) {
-                        connectedPrinter = connectedPrinterDevice;
+                    if (connected) {
+                        connectedPrinter = connected;
                     }
                 } catch (connectErr) {
                     console.error("[OFFLINE-PRINT] Error connecting:", connectErr);
@@ -1174,6 +1193,13 @@ const OfflineMilkCollectionScreen = () => {
                 Alert.alert("Missing Route", "Please select a route before saving.");
                 return;
             }
+            if (centerValue == null) {
+                Alert.alert(
+                    "Missing Center",
+                    "Every route must have a center. Please select the center for this route before saving."
+                );
+                return;
+            }
 
             const selectedTransporterForSave =
                 transporter ?? findTransporterById(commonData.transporters, transporterValue);
@@ -1260,6 +1286,7 @@ const OfflineMilkCollectionScreen = () => {
                 shiftId: shiftValue,
                 routeId: routeValue,
                 centerId: centerValue,
+                dairyName,
             });
 
             enableCollectionGateCheck();
@@ -1435,7 +1462,7 @@ const OfflineMilkCollectionScreen = () => {
                             }}
                             setValue={(val: any) => {
                                 setRouteValue(val as number);
-                                const sel = (commonData.routes || []).find((r: any) => r.id === val);
+                                const sel = findRouteById(commonData.routes, val as number);
                                 if (sel) setRoute(sel);
                                 clearRouteCenterSelection();
                             }}
@@ -2058,7 +2085,7 @@ const styles = StyleSheet.create({
     value: { fontSize: 16, fontWeight: "600", marginTop: 8 },
     buttonRow: { flexDirection: "row", justifyContent: "space-between", marginTop: 12 },
     button: {
-        backgroundColor: "#2563eb",
+        backgroundColor: "#1E88E5",
         padding: 12,
         borderRadius: 6,
         minWidth: 140,
@@ -2066,7 +2093,7 @@ const styles = StyleSheet.create({
     },
     buttonText: { color: "#fff", fontWeight: "600" },
     submitButton: {
-        backgroundColor: "#16a34a",
+        backgroundColor: "#1E88E5",
         padding: 14,
         borderRadius: 8,
         alignItems: "center",

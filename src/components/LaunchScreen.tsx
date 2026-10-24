@@ -1,117 +1,283 @@
-import React, { useState, useEffect } from 'react';
-import { View, Text, ActivityIndicator, StyleSheet, Image, Animated, StatusBar } from 'react-native';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Image,
+  Animated,
+  Easing,
+  StatusBar,
+  TextInput,
+  TouchableOpacity,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+} from 'react-native';
+import { formatAppInstanceSlug, formatInstanceApiHostPreview } from '../utils/appInstanceConfig';
+import FriesianCowZoom from './FriesianCowZoom';
+import { colors } from '../theme/designTokens';
 
 interface LaunchScreenProps {
   visible: boolean;
+  setupRequired?: boolean;
+  saving?: boolean;
+  onSetupComplete?: (appName: string) => void | Promise<void>;
 }
 
-const LaunchScreen: React.FC<LaunchScreenProps> = ({ visible }) => {
-  const [fadeAnim] = useState(new Animated.Value(0));
-  const [bounceAnim] = useState(new Animated.Value(0));
-  const [featureAnim1] = useState(new Animated.Value(0));
-  const [featureAnim2] = useState(new Animated.Value(0));
-  const [featureAnim3] = useState(new Animated.Value(0));
+const DOTS = ['', '.', '..', '...'];
+
+function DairySplashAnimation() {
+  const logoScale = useRef(new Animated.Value(0.92)).current;
+  const [dotIndex, setDotIndex] = useState(0);
+
+  useEffect(() => {
+    Animated.spring(logoScale, {
+      toValue: 1,
+      friction: 6,
+      tension: 40,
+      useNativeDriver: true,
+    }).start();
+
+    const logoPulse = Animated.loop(
+      Animated.sequence([
+        Animated.timing(logoScale, {
+          toValue: 1.04,
+          duration: 1200,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+        Animated.timing(logoScale, {
+          toValue: 1,
+          duration: 1200,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+
+    logoPulse.start();
+
+    const dotTimer = setInterval(() => {
+      setDotIndex((prev) => (prev + 1) % DOTS.length);
+    }, 450);
+
+    return () => {
+      logoPulse.stop();
+      clearInterval(dotTimer);
+    };
+  }, [logoScale]);
+
+  return (
+    <View style={splashStyles.wrapper}>
+      <Animated.View style={{ transform: [{ scale: logoScale }] }}>
+        <Image
+          source={require('../assets/images/edairy-logo.png')}
+          style={splashStyles.logo}
+          resizeMode="contain"
+        />
+      </Animated.View>
+
+      <Text style={splashStyles.brand}>eDairy</Text>
+      <Text style={splashStyles.tagline}>Dairy management, simplified</Text>
+
+      <FriesianCowZoom />
+
+      <Text style={splashStyles.loadingText}>Loading{DOTS[dotIndex]}</Text>
+    </View>
+  );
+}
+
+const LaunchScreen: React.FC<LaunchScreenProps> = ({
+  visible,
+  setupRequired = false,
+  saving = false,
+  onSetupComplete,
+}) => {
+  const [rendered, setRendered] = useState(visible);
+  const overlayOpacity = useRef(new Animated.Value(visible ? 1 : 0)).current;
+  const [formSlide] = useState(new Animated.Value(0));
+  const [appName, setAppName] = useState('');
+  const [error, setError] = useState('');
+
+  const previewSlug = formatAppInstanceSlug(appName);
+  const previewHost = formatInstanceApiHostPreview(previewSlug);
 
   useEffect(() => {
     if (visible) {
-      console.log('[LAUNCH] LaunchScreen visible, starting animations');
-
-      // Fade in animation
-      Animated.timing(fadeAnim, {
+      setRendered(true);
+      overlayOpacity.stopAnimation();
+      Animated.timing(overlayOpacity, {
         toValue: 1,
-        duration: 800,
+        duration: 650,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }).start();
-
-      // Bouncing text animation
-      const bounceAnimation = () => {
-        Animated.sequence([
-          Animated.timing(bounceAnim, {
-            toValue: -10,
-            duration: 600,
-            useNativeDriver: true,
-          }),
-          Animated.timing(bounceAnim, {
-            toValue: 0,
-            duration: 600,
-            useNativeDriver: true,
-          }),
-        ]).start(() => {
-          if (visible) {
-            setTimeout(bounceAnimation, 1000);
-          }
-        });
-      };
-
-      bounceAnimation();
-
-      // Feature animations
-      setTimeout(() => {
-        Animated.timing(featureAnim1, {
-          toValue: 1,
-          duration: 500,
-          useNativeDriver: true,
-        }).start();
-      }, 500);
-
-      setTimeout(() => {
-        Animated.timing(featureAnim2, {
-          toValue: 1,
-          duration: 500,
-          useNativeDriver: true,
-        }).start();
-      }, 800);
-
-      setTimeout(() => {
-        Animated.timing(featureAnim3, {
-          toValue: 1,
-          duration: 500,
-          useNativeDriver: true,
-        }).start();
-      }, 1100);
+      return;
     }
-  }, [visible, fadeAnim, bounceAnim, featureAnim1, featureAnim2, featureAnim3]);
 
-  console.log('[LAUNCH] LaunchScreen rendered, visible:', visible);
+    overlayOpacity.stopAnimation();
+    Animated.timing(overlayOpacity, {
+      toValue: 0,
+      duration: 800,
+      easing: Easing.inOut(Easing.cubic),
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (finished) {
+        setRendered(false);
+      }
+    });
+  }, [visible, overlayOpacity]);
 
-  if (!visible) return null;
+  useEffect(() => {
+    if (!visible || !setupRequired) {
+      return;
+    }
+
+    formSlide.setValue(24);
+    Animated.timing(formSlide, {
+      toValue: 0,
+      duration: 500,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [visible, setupRequired, formSlide]);
+
+  if (!rendered) {
+    return null;
+  }
+
+  const handleContinue = async () => {
+    const trimmed = appName.trim();
+    if (!trimmed) {
+      setError('Please enter the app name.');
+      return;
+    }
+
+    const slug = formatAppInstanceSlug(trimmed);
+    if (!slug) {
+      setError('Please enter a valid app name.');
+      return;
+    }
+
+    try {
+      setError('');
+      await onSetupComplete?.(trimmed);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save configuration.');
+    }
+  };
 
   return (
     <>
-      <StatusBar backgroundColor="#26A69A" barStyle="light-content" />
-      <Animated.View style={[styles.fullScreenOverlay, { opacity: fadeAnim }]}>
-        <View style={styles.container}>
-          <Image
-            source={require('../assets/images/profile.png')}
-            style={styles.logo}
-            resizeMode="cover"
-          />
-          <ActivityIndicator size="large" color="#FFFFFF" style={styles.spinner} />
-          <Animated.Text style={[styles.mainMessage, { transform: [{ translateY: bounceAnim }] }]}>
-            Launching eDairy App
-          </Animated.Text>
-          <Text style={styles.subMessage}>
-            Please wait while we prepare your experience
-          </Text>
-          <View style={styles.featuresContainer}>
-            <Animated.Text style={[styles.featureText, { opacity: featureAnim1 }]}>
-              • Track milk collections
-            </Animated.Text>
-            <Animated.Text style={[styles.featureText, { opacity: featureAnim2 }]}>
-              • Manage member payments
-            </Animated.Text>
-            <Animated.Text style={[styles.featureText, { opacity: featureAnim3 }]}>
-              • Monitor farm performance
-            </Animated.Text>
-          </View>
-          <Text style={styles.instruction}>
-            Setting up your dairy management system...
-          </Text>
-        </View>
+      <StatusBar backgroundColor={colors.primary} barStyle="light-content" />
+      <Animated.View
+        pointerEvents={visible ? 'auto' : 'none'}
+        style={[styles.fullScreenOverlay, { opacity: overlayOpacity }]}
+      >
+        <KeyboardAvoidingView
+          style={styles.keyboardAvoid}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          {setupRequired ? (
+            <ScrollView
+              contentContainerStyle={styles.setupScrollContent}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <Animated.View
+                style={[
+                  styles.setupCard,
+                  { transform: [{ translateY: formSlide }] },
+                ]}
+              >
+                <Image
+                  source={require('../assets/images/edairy-logo.png')}
+                  style={styles.setupLogo}
+                  resizeMode="contain"
+                />
+                <Text style={styles.setupTitle}>Name your dairy</Text>
+                <Text style={styles.setupSubtitle}>
+                  This connects the app to your dairy&apos;s data.
+                </Text>
+
+                <TextInput
+                  style={styles.input}
+                  placeholder="e.g. Tigania West"
+                  placeholderTextColor="rgba(255,255,255,0.55)"
+                  value={appName}
+                  onChangeText={(value) => {
+                    setAppName(value);
+                    if (error) setError('');
+                  }}
+                  autoCapitalize="words"
+                  editable={!saving}
+                />
+
+                {previewHost ? (
+                  <Text style={styles.slugPreview}>{previewHost}</Text>
+                ) : null}
+
+                {error ? <Text style={styles.errorText}>{error}</Text> : null}
+
+                <TouchableOpacity
+                  style={[styles.continueButton, saving && styles.buttonDisabled]}
+                  onPress={handleContinue}
+                  disabled={saving}
+                >
+                  <Text style={styles.continueButtonText}>
+                    {saving ? 'Saving...' : 'Continue'}
+                  </Text>
+                </TouchableOpacity>
+              </Animated.View>
+            </ScrollView>
+          ) : (
+            <View style={styles.splashBody}>
+              <DairySplashAnimation />
+            </View>
+          )}
+        </KeyboardAvoidingView>
       </Animated.View>
     </>
   );
 };
+
+const splashStyles = StyleSheet.create({
+  wrapper: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '100%',
+    paddingVertical: 24,
+    paddingHorizontal: 16,
+  },
+  logo: {
+    width: 112,
+    height: 112,
+    marginBottom: 12,
+  },
+  brand: {
+    color: colors.textOnPrimary,
+    fontSize: 32,
+    fontWeight: '800',
+    letterSpacing: 1,
+    marginBottom: 6,
+  },
+  tagline: {
+    color: 'rgba(255,255,255,0.88)',
+    fontSize: 15,
+    fontWeight: '500',
+    marginBottom: 16,
+    textAlign: 'center',
+  },
+  loadingText: {
+    color: 'rgba(255,255,255,0.85)',
+    fontSize: 15,
+    fontWeight: '500',
+    letterSpacing: 0.5,
+    minWidth: 100,
+    textAlign: 'center',
+    marginTop: 4,
+  },
+});
 
 const styles = StyleSheet.create({
   fullScreenOverlay: {
@@ -120,61 +286,94 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: '#26A69A',
-    justifyContent: 'center',
-    alignItems: 'center',
+    backgroundColor: colors.primary,
     zIndex: 9999,
   },
-  container: {
-    backgroundColor: 'transparent',
-    borderRadius: 40,
-    padding: 32,
-    alignItems: 'center',
-    minWidth: 320,
-    borderWidth: 2,
-    borderColor: 'rgba(255, 255, 255, 0.2)',
+  keyboardAvoid: {
+    flex: 1,
   },
-  logo: {
+  splashBody: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    width: '100%',
+  },
+  setupScrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  setupCard: {
+    width: '100%',
+    maxWidth: 380,
+    alignItems: 'center',
+    padding: 28,
+    borderRadius: 28,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  setupLogo: {
     width: 80,
     height: 80,
     marginBottom: 20,
-    borderRadius: 40,
   },
-  spinner: {
-    marginBottom: 20,
-  },
-  mainMessage: {
-    color: '#FFFFFF',
-    fontSize: 24,
-    fontWeight: 'bold',
+  setupTitle: {
+    color: colors.textOnPrimary,
+    fontSize: 22,
+    fontWeight: '700',
+    marginBottom: 8,
     textAlign: 'center',
-    marginBottom: 12,
   },
-  subMessage: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    opacity: 0.9,
-    textAlign: 'center',
-    marginBottom: 16,
-  },
-  featuresContainer: {
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  featureText: {
-    color: '#FFFFFF',
+  setupSubtitle: {
+    color: 'rgba(255,255,255,0.8)',
     fontSize: 14,
-    opacity: 0.8,
     textAlign: 'center',
-    marginVertical: 2,
-    fontWeight: '500',
-  },
-  instruction: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    opacity: 0.7,
-    textAlign: 'center',
+    marginBottom: 20,
     lineHeight: 20,
+  },
+  input: {
+    width: '100%',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.35)',
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    color: colors.textOnPrimary,
+    fontSize: 17,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    marginBottom: 8,
+  },
+  slugPreview: {
+    alignSelf: 'center',
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 13,
+    marginBottom: 12,
+    fontStyle: 'italic',
+  },
+  errorText: {
+    alignSelf: 'center',
+    color: '#FEE2E2',
+    fontSize: 13,
+    marginBottom: 12,
+    textAlign: 'center',
+  },
+  continueButton: {
+    width: '100%',
+    backgroundColor: colors.textOnPrimary,
+    borderRadius: 14,
+    paddingVertical: 15,
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  buttonDisabled: {
+    opacity: 0.7,
+  },
+  continueButtonText: {
+    color: colors.primary,
+    fontSize: 16,
+    fontWeight: '700',
   },
 });
 

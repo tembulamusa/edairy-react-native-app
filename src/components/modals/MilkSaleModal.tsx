@@ -20,6 +20,8 @@ import { toCustomerDropdownItems } from "../../utils/referenceDataFetch";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import useBluetoothService from "../../hooks/useBluetoothService";
 import BluetoothConnectionModal from "./BluetoothConnectionModal";
+import { buildReceiptCompanyHeaderBlock } from "../../utils/receiptHeader";
+import { getDairyName, DEFAULT_DAIRY_NAME } from "../../utils/userPreferences";
 
 type MilkSaleModalProps = {
     visible: boolean;
@@ -56,6 +58,7 @@ const MilkSaleModal: React.FC<MilkSaleModalProps> = ({
     const [transporterItems, setTransporterItems] = useState<any[]>([]);
 
     const [paymentType, setPaymentType] = useState<"cash" | "credit">("cash");
+    const [dairyName, setDairyName] = useState(DEFAULT_DAIRY_NAME);
 
     // New fields
     const [litres, setLitres] = useState<string>(""); // store as string for TextInput
@@ -79,6 +82,10 @@ const MilkSaleModal: React.FC<MilkSaleModalProps> = ({
     useEffect(() => {
         printerDevicesRef.current = printerDevices || [];
     }, [printerDevices]);
+
+    useEffect(() => {
+        void getDairyName().then(setDairyName);
+    }, []);
 
     // Load dropdowns whenever commonData changes
     useEffect(() => {
@@ -138,9 +145,7 @@ const MilkSaleModal: React.FC<MilkSaleModalProps> = ({
         const shift = shiftItems.find(item => item.value === shiftValue);
 
         let receipt = "";
-        receipt += "      E-DAIRY LIMITED\n";
-        receipt += "      P.O. Box [P.O. Box Number]\n";
-        receipt += "\n\n";
+        receipt += buildReceiptCompanyHeaderBlock(dairyName);
         receipt += "      Phone: [Phone Number]\n";
         receipt += "================================\n";
         receipt += "         MILK SALE RECEIPT\n";
@@ -159,7 +164,7 @@ const MilkSaleModal: React.FC<MilkSaleModalProps> = ({
         receipt += "================================\n\n";
 
         return receipt;
-    }, [transporterItems, transporterValue, customerItems, customerValue, shiftItems, shiftValue, paymentType, litres, price, total]);
+    }, [transporterItems, transporterValue, customerItems, customerValue, shiftItems, shiftValue, paymentType, litres, price, total, dairyName]);
 
     const connectToStoredPrinter = useCallback(async () => {
         if (connectedPrinter) {
@@ -488,7 +493,7 @@ const MilkSaleModal: React.FC<MilkSaleModalProps> = ({
                                         : "radio-button-unchecked"
                                 }
                                 size={20}
-                                color="#007AFF"
+                                color="#1E88E5"
                             />
                             <Text style={styles.radioText}>Cash</Text>
                         </TouchableOpacity>
@@ -504,7 +509,7 @@ const MilkSaleModal: React.FC<MilkSaleModalProps> = ({
                                         : "radio-button-unchecked"
                                 }
                                 size={20}
-                                color={customerValue ? "#007AFF" : "#ccc"}
+                                color={customerValue ? "#1E88E5" : "#ccc"}
                             />
                             <Text
                                 style={[
@@ -600,7 +605,7 @@ const styles = StyleSheet.create({
         paddingTop: 52,
         paddingBottom: 20,
         paddingHorizontal: 20,
-        backgroundColor: "#047857",
+        backgroundColor: "#1E88E5",
         shadowColor: "#000",
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.15,
@@ -659,7 +664,7 @@ const styles = StyleSheet.create({
     totalValue: {
         fontSize: 16,
         fontWeight: "700",
-        color: "#047857",
+        color: "#1E88E5",
     },
     actions: {
         flexDirection: "row",
@@ -673,7 +678,7 @@ const styles = StyleSheet.create({
         marginLeft: 10,
     },
     cancelButton: { backgroundColor: "#e2e8f0" },
-    saveButton: { backgroundColor: "#16a34a" },
+    saveButton: { backgroundColor: "#1E88E5" },
     buttonText: { color: "#fff", fontWeight: "600", fontSize: 15 },
     radioGroup: {
         flexDirection: "row",
@@ -720,7 +725,7 @@ const styles = StyleSheet.create({
         paddingVertical: 8,
         paddingHorizontal: 12,
         borderRadius: 6,
-        backgroundColor: "#047857",
+        backgroundColor: "#1E88E5",
     },
     printerButtonText: {
         color: "#fff",

@@ -13,7 +13,12 @@ import {
   checkConnectivity,
   type MandatoryOfflineRefreshResult,
 } from '../services/offlineSync';
-import { hasCoreData, refreshCoreDataFromServer } from '../services/coreData';
+import {
+  hasCoreData,
+  refreshCoreDataFromServer,
+  type CoreDataRefreshResult,
+  type CoreDataProgressCallback,
+} from '../services/coreData';
 import {
   evaluateOfflineCollectionGate,
   buildClearedCollectionGateFromStore,
@@ -21,6 +26,7 @@ import {
   type OfflineCollectionGateState,
 } from '../utils/offlineCollectionGate';
 import { getUnsyncedCount, getRetryableOfflineCollectionCount, getCurrentOfflineUserId } from '../services/offlineDatabase';
+import { getAuthToken } from '../components/utils/local-storage';
 
 const OFFLINE_GATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -45,7 +51,9 @@ interface SyncContextType {
   performMandatoryOfflineSync: (
     force?: boolean
   ) => Promise<MandatoryOfflineRefreshResult>;
-  updateOnlineReferenceData: () => Promise<boolean>;
+  updateOnlineReferenceData: (
+    onProgress?: CoreDataProgressCallback
+  ) => Promise<CoreDataRefreshResult>;
   refreshCollectionGate: () => Promise<OfflineCollectionGateState>;
   clearCollectionGate: () => Promise<void>;
   enableCollectionGateCheck: () => void;
@@ -129,8 +137,9 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
 
     const bootstrapCoreData = async () => {
       try {
+        const token = await getAuthToken();
         const userId = await getCurrentOfflineUserId();
-        if (!userId || cancelled) {
+        if (!token || !userId || cancelled) {
           return;
         }
 
@@ -226,29 +235,42 @@ export const SyncProvider: React.FC<SyncProviderProps> = ({ children }) => {
     [clearCollectionGate, gateCheckEnabled, isSyncing]
   );
 
-  const updateOnlineReferenceData = useCallback(async (): Promise<boolean> => {
-    setIsUpdatingOnlineData(true);
-    setSyncError(null);
+  const updateOnlineReferenceData = useCallback(
+    async (onProgress?: CoreDataProgressCallback): Promise<CoreDataRefreshResult> => {
+      setIsUpdatingOnlineData(true);
+      setSyncError(null);
 
-    try {
-      const online = await checkConnectivity();
-      if (!online) {
-        setSyncError('No internet connection');
-        return false;
-      }
+      try {
+        const online = await checkConnectivity();
+        if (!online) {
+          const error = 'No internet connection. Connect to the internet and try again.';
+          setSyncError(error);
+          return { success: false, error };
+        }
 
-      const ok = await refreshOfflineReferenceData();
-      if (!ok) {
-        setSyncError('Failed to update online data');
+        const token = await getAuthToken();
+        if (!token) {
+          const error =
+            'You are not logged in. Sign in again, then try updating online data.';
+          setSyncError(error);
+          return { success: false, error };
+        }
+
+        const result = await refreshOfflineReferenceData(onProgress);
+        if (!result.success) {
+          setSyncError(result.error || 'Failed to update online data');
+        }
+        return result;
+      } catch (error: any) {
+        const message = error?.message || 'Failed to update online data';
+        setSyncError(message);
+        return { success: false, error: message };
+      } finally {
+        setIsUpdatingOnlineData(false);
       }
-      return ok;
-    } catch (error: any) {
-      setSyncError(error?.message || 'Failed to update online data');
-      return false;
-    } finally {
-      setIsUpdatingOnlineData(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   const triggerSync = useCallback(async (): Promise<{ success: number; failed: number }> => {
     enableCollectionGateCheck();

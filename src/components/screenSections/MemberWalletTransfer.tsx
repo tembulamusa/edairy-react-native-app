@@ -12,11 +12,19 @@ import makeRequest from "../utils/makeRequest";
 type MemberWalletTransferProps = {
     memberId: number | null;
     walletBalance?: number;
+    /** When provided, the parent owns the balance and this component skips its own fetch. */
+    availableBalance?: number | null;
+    balanceLoading?: boolean;
+    onTransferComplete?: () => void;
 };
 const MemberWalletTransfer: React.FC<MemberWalletTransferProps> = ({
     memberId,
     walletBalance,
+    availableBalance: controlledAvailableBalance,
+    balanceLoading,
+    onTransferComplete,
 }) => {
+    const isControlled = controlledAvailableBalance !== undefined;
     const [amount, setAmount] = useState("");
     const [modalVisible, setModalVisible] = useState(false);
     const [walletTransferType, setWalletTransferType] = useState<
@@ -28,7 +36,7 @@ const MemberWalletTransfer: React.FC<MemberWalletTransferProps> = ({
     const [availableBalance, setavailableBalance] = useState(0);
 
     useEffect(() => {
-        if (!memberId) return;
+        if (!memberId || isControlled) return;
 
         const fetchWalletDetails = async () => {
             try {
@@ -59,12 +67,15 @@ const MemberWalletTransfer: React.FC<MemberWalletTransferProps> = ({
         };
 
         fetchWalletDetails();
-    }, [memberId]);
+    }, [memberId, isControlled]);
 
     if (!memberId) return null;
 
     // Use availableBalance state for display, falling back to walletBalance prop or walletDetails
-    const displayBalance = availableBalance || walletBalance || walletDetails?.availableBalance || 0;
+    const displayBalance = isControlled
+        ? controlledAvailableBalance ?? walletBalance ?? 0
+        : availableBalance || walletBalance || walletDetails?.availableBalance || 0;
+    const isBalanceLoading = isControlled ? Boolean(balanceLoading) : loading;
 
 
     const requestTransfer = (type: "mpesa" | "paybill" | "wallet") => {
@@ -101,9 +112,9 @@ const MemberWalletTransfer: React.FC<MemberWalletTransferProps> = ({
         <View style={styles.walletContainer}>
             <Text style={styles.walletText}>
                 Wallet Balance:{" "}
-                {loading
+                {isBalanceLoading
                     ? "Loading..."
-                    : `${walletDetails?.availableBalance.toFixed(2) ?? "unavailable"} KES`}
+                    : `${Number(displayBalance || 0).toFixed(2)} KES`}
             </Text>
 
             <TextInput
@@ -122,9 +133,9 @@ const MemberWalletTransfer: React.FC<MemberWalletTransferProps> = ({
                     style={[
                         styles.walletButton,
                         styles.walletButtonYellow,
-                        (!amount || loading) && { opacity: 0.5 },
+                        (!amount || isBalanceLoading) && { opacity: 0.5 },
                     ]}
-                    disabled={!amount || loading}
+                    disabled={!amount || isBalanceLoading}
                     onPress={() => requestTransfer("wallet")}
                 >
                     <Text style={styles.walletButtonText}>Store/Member</Text>
@@ -135,9 +146,9 @@ const MemberWalletTransfer: React.FC<MemberWalletTransferProps> = ({
                     style={[
                         styles.walletButton,
                         styles.walletButtonGreen,
-                        (!amount || loading) && { opacity: 0.5 },
+                        (!amount || isBalanceLoading) && { opacity: 0.5 },
                     ]}
-                    disabled={!amount || loading}
+                    disabled={!amount || isBalanceLoading}
                     onPress={() => requestTransfer("mpesa")}
                 >
                     <Text style={styles.walletButtonText}>M-Pesa</Text>
@@ -160,9 +171,11 @@ const MemberWalletTransfer: React.FC<MemberWalletTransferProps> = ({
                             ...prev,
                             availableBalance: Math.max(0, (prev?.availableBalance ?? 0) - totalDeduction),
                         }));
+                        setavailableBalance((prev) => Math.max(0, prev - totalDeduction));
 
                         setAmount("");
                         setModalVisible(false);
+                        onTransferComplete?.();
                     }}
                     onClose={() => {
                         setModalVisible(false);
@@ -209,7 +222,7 @@ const styles = StyleSheet.create({
     },
 
     walletButton: {
-        backgroundColor: "#0f766e",
+        backgroundColor: "#1E88E5",
         paddingVertical: 8,
         paddingHorizontal: 12,
         borderRadius: 8,

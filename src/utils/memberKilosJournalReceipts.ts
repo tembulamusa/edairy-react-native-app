@@ -5,6 +5,7 @@ import {
     MemberKilosJournalPayload,
     MemberKilosRecordedEntry,
 } from "./memberKilosJournalPayload";
+import { buildReceiptCompanyHeaderBlock } from "./receiptHeader";
 
 export type MemberReceiptLine = {
     member_id?: number;
@@ -37,6 +38,7 @@ export type BuildMemberKilosReceiptsInput = {
     shiftId?: number | null;
     routeId?: number | null;
     centerId?: number | null;
+    dairyName?: string | null;
 };
 
 const PENDING_RECEIPTS_STORAGE_KEY = "pending_member_receipts";
@@ -418,9 +420,7 @@ export function formatMemberKilosReceiptForMember(
     );
 
     let receipt = "";
-    receipt += "      E-DAIRY LIMITED\n";
-    receipt += "      P.O. Box [P.O. Box Number]\n";
-    receipt += "\n\n";
+    receipt += buildReceiptCompanyHeaderBlock(input.dairyName);
     receipt += "      MEMBER KILOS RECEIPT\n";
     receipt += `${receiptLine("=")}\n`;
     receipt += `${receiptCenteredLine(memberDividerLabel, "*")}\n`;

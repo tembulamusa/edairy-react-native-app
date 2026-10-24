@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import RNBluetoothClassic, { BluetoothDevice as ClassicBluetoothDevice, BluetoothEventSubscription } from "react-native-bluetooth-classic";
-import { Platform, Alert, PermissionsAndroid } from "react-native";
+import { Platform, Alert } from "react-native";
 
 type ClassicDeviceInfo = {
     id: string;
@@ -70,37 +70,14 @@ function useClassicService({
         };
     }, [cleanupClassic]);
 
-    // Request Classic Bluetooth permissions
+    // Request Classic Bluetooth permissions + Location (Android 12–14)
     const requestClassicPermissions = useCallback(async (): Promise<boolean> => {
-        if (Platform.OS !== 'android') return true;
+        if (Platform.OS !== "android") return true;
         try {
-            console.log('[CLASSIC] Requesting Classic Bluetooth permissions...');
-
-            const permissionsToRequest = Platform.Version >= 31
-                ? [PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION]
-                : [
-                    PermissionsAndroid.PERMISSIONS.BLUETOOTH,
-                    PermissionsAndroid.PERMISSIONS.BLUETOOTH_ADMIN,
-                    PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
-                    PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION
-                ];
-
-            const result = await PermissionsAndroid?.requestMultiple?.(permissionsToRequest);
-            console.log('[CLASSIC] Permission results:', result);
-
-            const allGranted = Object.values(result).every(v => v === PermissionsAndroid.RESULTS.GRANTED);
-
-            if (!allGranted) {
-                Alert.alert(
-                    'Permissions Required',
-                    'Location permissions are required for Classic Bluetooth device discovery.',
-                    [{ text: 'OK' }]
-                );
-            }
-
-            return allGranted;
+            const { ensureAndroidBleReadyForScale } = require("../utils/bluetoothPermissions");
+            return await ensureAndroidBleReadyForScale();
         } catch (e) {
-            console.error('[CLASSIC] Error requesting permissions:', e);
+            console.error("[CLASSIC] Error requesting permissions:", e);
             return false;
         }
     }, []);

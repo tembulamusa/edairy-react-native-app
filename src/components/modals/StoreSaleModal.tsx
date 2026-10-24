@@ -28,6 +28,7 @@ import {
     getStockItemName,
     getStockAvailableQuantity,
 } from "../../utils/storeSales";
+import useMemberDropdownSearch from "../../hooks/useMemberDropdownSearch";
 import { fetchStoreStocks } from "../../services/storeSalesReferenceData";
 import makeRequest from "../utils/makeRequest";
 import BluetoothConnectionModal from "./BluetoothConnectionModal";
@@ -41,6 +42,8 @@ import {
     STORE_SALES_SYNC_KEY,
 } from "../../services/offlineDatabase";
 import { useSync } from "../../context/SyncContext";
+import { buildReceiptCompanyHeaderBlock } from "../../utils/receiptHeader";
+import { getDairyName, DEFAULT_DAIRY_NAME } from "../../utils/userPreferences";
 import {
     assertOfflineReferenceAvailable,
     getOfflineBlockedMessage,
@@ -91,6 +94,7 @@ const StoreSaleModal: React.FC<StoreSaleModalProps> = ({
     } = useSync();
     const { requiresOnlinePush } = collectionGate;
     const isOfflineSaveBlocked = isSyncing || requiresOnlinePush;
+    const [dairyName, setDairyName] = useState(DEFAULT_DAIRY_NAME);
 
     // Customer type selection
     const [customerType, setCustomerType] = useState<CustomerType>("guest");
@@ -108,6 +112,8 @@ const StoreSaleModal: React.FC<StoreSaleModalProps> = ({
     const [memberOpen, setMemberOpen] = useState(false);
     const [memberValue, setMemberValue] = useState<number | null>(null);
     const [memberItems, setMemberItems] = useState<any[]>([]);
+    const [allMemberItems, setAllMemberItems] = useState<any[]>([]);
+    const [localMembers, setLocalMembers] = useState<any[]>(commonData.members || []);
 
     // Stores
     const [storeOpen, setStoreOpen] = useState(false);
@@ -127,6 +133,19 @@ const StoreSaleModal: React.FC<StoreSaleModalProps> = ({
         if (current !== "store") setStoreOpen(false);
         if (current !== "stock") setStockOpen(false);
     }, []);
+
+    useEffect(() => {
+        setLocalMembers(commonData.members || []);
+    }, [commonData.members]);
+
+    const { handleMemberSearch, resetMemberDropdownItems } = useMemberDropdownSearch({
+        members: localMembers,
+        setMembers: setLocalMembers,
+        allMemberItems,
+        setAllMemberItems,
+        setMemberItems,
+        logContext: "StoreSale",
+    });
 
     const isAnyDropdownOpen = customerTypeOpen || memberOpen || storeOpen || stockOpen;
 
@@ -171,6 +190,10 @@ const StoreSaleModal: React.FC<StoreSaleModalProps> = ({
     useEffect(() => {
         printerDevicesRef.current = printerDevices || [];
     }, [printerDevices]);
+
+    useEffect(() => {
+        void getDairyName().then(setDairyName);
+    }, []);
 
     const persistLastPrinter = useCallback(async (device: any) => {
         if (!device) return;
@@ -302,10 +325,13 @@ const StoreSaleModal: React.FC<StoreSaleModalProps> = ({
         setMemberOpen(false);
 
         if (customerType === "member") {
-            if (commonData?.members) {
-                setMemberItems(toMemberDropdownItems(commonData.members));
+            if (localMembers.length) {
+                const items = toMemberDropdownItems(localMembers);
+                setAllMemberItems(items);
+                setMemberItems(items);
             } else {
                 console.log("StoreSaleModal: Members data not available yet");
+                setAllMemberItems([]);
                 setMemberItems([]);
             }
         } else if (customerType === "employee") {
@@ -347,7 +373,7 @@ const StoreSaleModal: React.FC<StoreSaleModalProps> = ({
             setStoreItems(items);
             setStoreValue((current) => pickDefaultStoreValue(items, current));
         }
-    }, [commonData, customerType]);
+    }, [commonData, customerType, localMembers]);
 
     useEffect(() => {
         if (!visible || !storeValue) {
@@ -570,10 +596,10 @@ const StoreSaleModal: React.FC<StoreSaleModalProps> = ({
     const formatReceipt = useCallback(
         (saleData: any) => {
             const selectedStore = commonData.stores?.find(s => s.id === storeValue);
-            const selectedMember = commonData.members?.find(m => m.id === memberValue);
+            const selectedMember = localMembers?.find(m => m.id === memberValue);
 
             let receipt = "";
-            receipt += "================================\n";
+            receipt += buildReceiptCompanyHeaderBlock(dairyName);
             receipt += "        STORE SALE RECEIPT\n";
             receipt += "================================\n";
             receipt += `Store: ${selectedStore?.description || 'N/A'}\n`;
@@ -605,7 +631,7 @@ const StoreSaleModal: React.FC<StoreSaleModalProps> = ({
 
             return receipt;
         },
-        [commonData, storeValue, transactionDate, memberValue, paymentType, entries, formatAmount, overallTotal]
+        [commonData, storeValue, transactionDate, memberValue, paymentType, entries, formatAmount, overallTotal, dairyName]
     );
 
     // Print receipt function
@@ -1027,12 +1053,19 @@ const StoreSaleModal: React.FC<StoreSaleModalProps> = ({
                                                         customerType === "supplier" ? "Select Supplier" : "Select Customer"
                                     }
                                     searchable
+                                    disableLocalSearch={customerType === "member"}
                                     searchPlaceholder={
-                                        customerType === "member" ? "Search members..." :
+                                        customerType === "member" ? "Search name or member no..." :
                                             customerType === "employee" ? "Search employees..." :
                                                 customerType === "vendor" ? "Search vendors..." :
                                                     customerType === "transporter" ? "Search transporters..." :
                                                         customerType === "supplier" ? "Search suppliers..." : "Search customers..."
+                                    }
+                                    onChangeSearchText={
+                                        customerType === "member" ? handleMemberSearch : undefined
+                                    }
+                                    onClose={
+                                        customerType === "member" ? resetMemberDropdownItems : undefined
                                     }
                                     renderListItem={renderDropdownItem}
                                     zIndex={DROPDOWN_STACK.member.zIndex}
@@ -1231,7 +1264,7 @@ const StoreSaleModal: React.FC<StoreSaleModalProps> = ({
                                             : "radio-button-unchecked"
                                     }
                                     size={20}
-                                    color="#007AFF"
+                                    color="#1E88E5"
                                 />
                                 <Text style={styles.radioText}>Cash</Text>
                             </TouchableOpacity>
@@ -1247,7 +1280,7 @@ const StoreSaleModal: React.FC<StoreSaleModalProps> = ({
                                             : "radio-button-unchecked"
                                     }
                                     size={20}
-                                    color={customerType !== "guest" ? "#007AFF" : "#ccc"}
+                                    color={customerType !== "guest" ? "#1E88E5" : "#ccc"}
                                 />
                                 <Text
                                     style={[
@@ -1346,7 +1379,7 @@ const styles = StyleSheet.create({
         paddingTop: 52,
         paddingBottom: 20,
         paddingHorizontal: 20,
-        backgroundColor: "#047857",
+        backgroundColor: "#1E88E5",
         shadowColor: "#000",
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.15,
@@ -1425,7 +1458,7 @@ const styles = StyleSheet.create({
     },
     entryInput: {
         borderWidth: 1,
-        borderColor: "#0f766e",
+        borderColor: "#1E88E5",
         borderRadius: 6,
         paddingVertical: 8,
         paddingHorizontal: 10,
@@ -1461,7 +1494,7 @@ const styles = StyleSheet.create({
         marginLeft: 10,
     },
     cancelButton: { backgroundColor: "#ccc" },
-    saveButton: { backgroundColor: "#16a34a" },
+    saveButton: { backgroundColor: "#1E88E5" },
     buttonText: { color: "#fff", fontWeight: "600" },
     radioGroup: {
         flexDirection: "row",
@@ -1491,7 +1524,7 @@ const styles = StyleSheet.create({
     totalValue: {
         fontSize: 16,
         fontWeight: "700",
-        color: "#007AFF",
+        color: "#1E88E5",
     },
     removeButton: {
         padding: 6,
@@ -1531,16 +1564,16 @@ const styles = StyleSheet.create({
         paddingVertical: 8,
         paddingHorizontal: 12,
         borderRadius: 6,
-        backgroundColor: "#047857",
+        backgroundColor: "#1E88E5",
     },
     printerButtonText: {
         color: "#fff",
         fontWeight: "600",
     },
     customerTypeDropdown: {
-        backgroundColor: "#0f766e",
+        backgroundColor: "#1E88E5",
         borderWidth: 1,
-        borderColor: "#0f766e",
+        borderColor: "#1E88E5",
         borderRadius: 8,
         minHeight: 50,
     },
@@ -1567,6 +1600,6 @@ const styles = StyleSheet.create({
         fontWeight: "500",
     },
     customerTypeSelectedItem: {
-        backgroundColor: "#0f766e",
+        backgroundColor: "#1E88E5",
     },
 });

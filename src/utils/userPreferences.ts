@@ -2,7 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 
 export const USER_PREFERENCES_KEY = "@edairyApp:user_preferences";
 export const DEFAULT_DAIRY_NAME = "Maziwa Dairy";
-export const DEFAULT_OFFLINE_REFERENCE_SYNC_HOURS = 6;
+export const DEFAULT_OFFLINE_REFERENCE_SYNC_HOURS = 48;
 const DBU_BRANDING_SUFFIX = "DFCS";
 
 /** e.g. "Tigania West ERP" → "Tigania West DFCS" */
@@ -30,7 +30,7 @@ export type StoredUserPreferences = {
     dark_mode_enabled?: boolean;
     auto_print_enabled?: boolean;
     scale_connection_type?: string;
-    /** Hours before offline reference data must be refreshed online (default 6). */
+    /** Hours before offline intake is blocked (default 48 = 2 days). */
     offline_reference_sync_hours?: number;
 };
 

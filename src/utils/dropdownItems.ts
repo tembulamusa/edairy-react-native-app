@@ -6,6 +6,8 @@ export function sortDropdownItemsByLabel<T extends { label: string }>(items: T[]
     );
 }
 
+export const SHIFT_FILTER_ALL = "all";
+
 export function toShiftDropdownItems(shifts: any[]): DropdownItem[] {
     return sortDropdownItemsByLabel(
         (shifts || []).map((shift) => ({
@@ -13,6 +15,11 @@ export function toShiftDropdownItems(shifts: any[]): DropdownItem[] {
             value: shift.id,
         }))
     );
+}
+
+/** Shift filter dropdown with an "All" option (no milk_delivery_shift_id filter). */
+export function toShiftFilterDropdownItems(shifts: any[]) {
+    return [{ label: "All", value: SHIFT_FILTER_ALL }, ...toShiftDropdownItems(shifts)];
 }
 
 export function toMemberTypeDropdownItems(memberTypes: any[]): DropdownItem[] {

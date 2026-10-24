@@ -19,6 +19,8 @@ import { toCustomerDropdownItems } from '../../utils/referenceDataFetch';
 import MilkSaleModal from '../../components/modals/MilkSaleModal';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import useBluetoothService from '../../hooks/useBluetoothService';
+import { buildReceiptCompanyHeaderBlock } from '../../utils/receiptHeader';
+import { getDairyName, DEFAULT_DAIRY_NAME } from '../../utils/userPreferences';
 
 const MilkSalesScreen = () => {
     const [fromDate, setFromDate] = useState(new Date());
@@ -30,6 +32,7 @@ const MilkSalesScreen = () => {
     const [commonData, setCommonData] = useState<any>({});
     const [milkSalesSummary, setMilkSalesSummary] = useState<any[]>([]);
     const [loading, setLoading] = useState(false);
+    const [dairyName, setDairyName] = useState(DEFAULT_DAIRY_NAME);
 
     // Dropdowns
     const [shiftOpen, setShiftOpen] = useState(false);
@@ -59,6 +62,10 @@ const MilkSalesScreen = () => {
     useEffect(() => {
         printerDevicesRef.current = printerDevices || [];
     }, [printerDevices]);
+
+    useEffect(() => {
+        void getDairyName().then(setDairyName);
+    }, []);
 
     const autoConnectAttemptedRef = useRef(false);
 
@@ -194,7 +201,7 @@ const MilkSalesScreen = () => {
         const shift = shiftItems.find(item => item.value === shiftValue);
 
         let receipt = '';
-        receipt += '================================\n';
+        receipt += buildReceiptCompanyHeaderBlock(dairyName);
         receipt += '      MILK SALES SUMMARY\n';
         receipt += '================================\n';
         receipt += `Generated: ${new Date().toISOString()}\n`;
@@ -226,7 +233,7 @@ const MilkSalesScreen = () => {
         receipt += '================================\n\n';
 
         return receipt;
-    }, [transporterItems, transporterValue, customerItems, customerValue, shiftItems, shiftValue, milkSalesSummary, saleType, fromDate, toDate, totalAmount]);
+    }, [transporterItems, transporterValue, customerItems, customerValue, shiftItems, shiftValue, milkSalesSummary, saleType, fromDate, toDate, totalAmount, dairyName]);
 
     const connectToStoredPrinter = useCallback(async () => {
         if (connectedPrinter) {

@@ -188,6 +188,23 @@ const createTables = async () => {
         `);
 
         await database.executeSql(`
+            CREATE TABLE IF NOT EXISTS banks (
+                id INTEGER PRIMARY KEY,
+                data_json TEXT NOT NULL,
+                synced_at TEXT NOT NULL
+            );
+        `);
+
+        await database.executeSql(`
+            CREATE TABLE IF NOT EXISTS bank_branches (
+                id INTEGER PRIMARY KEY,
+                bank_id INTEGER,
+                data_json TEXT NOT NULL,
+                synced_at TEXT NOT NULL
+            );
+        `);
+
+        await database.executeSql(`
             CREATE TABLE IF NOT EXISTS customers (
                 id INTEGER PRIMARY KEY,
                 data_json TEXT NOT NULL,
@@ -677,42 +694,67 @@ async function ensureRouteCentersTableSchema(db: SQLite.SQLiteDatabase): Promise
         if (tableResult[0].rows.length === 0) {
             await db.executeSql(`
                 CREATE TABLE route_centers (
+                    id INTEGER PRIMARY KEY NOT NULL,
                     route_id INTEGER NOT NULL,
-                    id INTEGER NOT NULL,
                     data_json TEXT NOT NULL,
-                    synced_at TEXT NOT NULL,
-                    PRIMARY KEY (route_id, id)
+                    synced_at TEXT NOT NULL
                 )
             `);
-            console.log('[DB] Created route_centers table with composite primary key');
+            console.log('[DB] Created route_centers table with id primary key');
             return;
         }
 
         const createSql = String(tableResult[0].rows.item(0).sql || "");
-        if (
-            createSql.includes("PRIMARY KEY (route_id, id)") ||
-            createSql.includes("route_id, id)")
-        ) {
+        const usesCenterIdPrimaryKey =
+            /id INTEGER PRIMARY KEY/i.test(createSql) &&
+            !createSql.includes("PRIMARY KEY (route_id, id)");
+
+        if (usesCenterIdPrimaryKey) {
             return;
         }
 
-        console.log('[DB] Migrating route_centers to composite primary key (route_id, id)...');
+        console.log('[DB] Migrating route_centers to id primary key (dedupe by center id)...');
+
+        const existing = await db.executeSql(
+            'SELECT route_id, id, data_json, synced_at FROM route_centers'
+        );
+        const byCenterId = new Map<
+            number,
+            { route_id: number; id: number; data_json: string; synced_at: string }
+        >();
+
+        for (let i = 0; i < existing[0].rows.length; i++) {
+            const row = existing[0].rows.item(i);
+            const centerId = Number(row.id);
+            if (!Number.isFinite(centerId)) {
+                continue;
+            }
+
+            const previous = byCenterId.get(centerId);
+            if (!previous || String(row.synced_at) >= String(previous.synced_at)) {
+                byCenterId.set(centerId, row);
+            }
+        }
+
         await db.executeSql(`
             CREATE TABLE route_centers_migrated (
+                id INTEGER PRIMARY KEY NOT NULL,
                 route_id INTEGER NOT NULL,
-                id INTEGER NOT NULL,
                 data_json TEXT NOT NULL,
-                synced_at TEXT NOT NULL,
-                PRIMARY KEY (route_id, id)
+                synced_at TEXT NOT NULL
             )
         `);
-        await db.executeSql(`
-            INSERT OR IGNORE INTO route_centers_migrated (route_id, id, data_json, synced_at)
-            SELECT route_id, id, data_json, synced_at FROM route_centers
-        `);
+
+        for (const row of byCenterId.values()) {
+            await db.executeSql(
+                'INSERT OR REPLACE INTO route_centers_migrated (id, route_id, data_json, synced_at) VALUES (?, ?, ?, ?)',
+                [row.id, row.route_id, row.data_json, row.synced_at]
+            );
+        }
+
         await db.executeSql('DROP TABLE route_centers');
         await db.executeSql('ALTER TABLE route_centers_migrated RENAME TO route_centers');
-        console.log('[DB] route_centers migration complete');
+        console.log('[DB] route_centers migration to id primary key complete');
     } catch (error) {
         console.error('[DB] Failed to ensure route_centers schema:', error);
         throw error;
@@ -1629,6 +1671,17 @@ function parseJsonRows(result: any): any[] {
     return rows;
 }
 
+function dedupeRouteCentersById(centers: any[]): any[] {
+    const byId = new Map<number, any>();
+    for (const center of centers) {
+        if (center?.id == null) {
+            continue;
+        }
+        byId.set(Number(center.id), center);
+    }
+    return Array.from(byId.values());
+}
+
 async function upsertJsonReferenceTable(
     tableName: 'transporters' | 'members' | 'routes',
     records: any[],
@@ -1758,22 +1811,19 @@ export async function getRoutes(): Promise<any[]> {
     }
 }
 
+import { resolveRouteCenterRouteId as resolveRouteCenterRouteIdFromRecord } from "../utils/route";
+
 function resolveRouteCenterRouteId(center: any): number | null {
-    const routeId = center?.route_id ?? center?.route?.id ?? center?.routeId;
-    if (routeId == null) {
-        return null;
-    }
-    return Number(routeId);
+    return resolveRouteCenterRouteIdFromRecord(center);
 }
 
-/** Upsert route centers grouped by route_id (used when syncing the full centers list). */
+/** Upsert route centers by center id (used when syncing the full centers list). */
 export async function saveAllRouteCenters(routeCenters: any[]): Promise<void> {
     if (!Array.isArray(routeCenters) || routeCenters.length === 0) {
         console.log('[DB] Skipping route centers bulk save — no records to write');
         return;
     }
 
-    const byRoute = new Map<number, any[]>();
     for (const center of routeCenters) {
         if (center?.id == null) {
             continue;
@@ -1782,14 +1832,7 @@ export async function saveAllRouteCenters(routeCenters: any[]): Promise<void> {
         if (routeId == null) {
             continue;
         }
-        if (!byRoute.has(routeId)) {
-            byRoute.set(routeId, []);
-        }
-        byRoute.get(routeId)!.push(center);
-    }
-
-    for (const [routeId, centers] of byRoute) {
-        await saveRouteCentersForRoute(routeId, centers);
+        await saveRouteCentersForRoute(routeId, [center]);
     }
 }
 
@@ -1807,21 +1850,20 @@ export async function saveRouteCentersForRoute(
         await ensureRouteCentersTableSchema(db);
         const now = new Date().toISOString();
 
-        await db.executeSql('DELETE FROM route_centers WHERE route_id = ?', [routeId]);
-
         for (const center of routeCenters) {
             if (center?.id == null) {
                 continue;
             }
 
+            const resolvedRouteId = resolveRouteCenterRouteId(center) ?? routeId;
             const payload = {
                 ...center,
-                route_id: center.route_id ?? center.route?.id ?? center.routeId ?? routeId,
+                route_id: resolvedRouteId,
             };
 
             await db.executeSql(
-                'INSERT OR REPLACE INTO route_centers (route_id, id, data_json, synced_at) VALUES (?, ?, ?, ?)',
-                [routeId, center.id, JSON.stringify(payload), now]
+                'INSERT OR REPLACE INTO route_centers (id, route_id, data_json, synced_at) VALUES (?, ?, ?, ?)',
+                [center.id, resolvedRouteId, JSON.stringify(payload), now]
             );
         }
 
@@ -1837,18 +1879,35 @@ export async function saveRouteCentersForRoute(
     }
 }
 
-export async function getRouteCenters(routeId?: number): Promise<any[]> {
+export async function getRouteCenters(routeId?: number | number[]): Promise<any[]> {
     try {
         const db = database || await initDatabase();
+
+        if (Array.isArray(routeId) && routeId.length > 0) {
+            const uniqueIds = Array.from(
+                new Set(routeId.filter((id) => Number.isFinite(Number(id))).map(Number))
+            );
+            if (uniqueIds.length === 0) {
+                return [];
+            }
+
+            const placeholders = uniqueIds.map(() => "?").join(", ");
+            const result = await db.executeSql(
+                `SELECT data_json FROM route_centers WHERE route_id IN (${placeholders}) ORDER BY route_id ASC, id ASC`,
+                uniqueIds
+            );
+            return dedupeRouteCentersById(parseJsonRows(result));
+        }
+
         const result =
-            routeId != null
+            routeId != null && !Array.isArray(routeId)
                 ? await db.executeSql(
                       'SELECT data_json FROM route_centers WHERE route_id = ? ORDER BY id ASC',
-                      [routeId]
+                      [Number(routeId)]
                   )
                 : await db.executeSql('SELECT data_json FROM route_centers ORDER BY route_id ASC, id ASC');
 
-        return parseJsonRows(result);
+        return dedupeRouteCentersById(parseJsonRows(result));
     } catch (error) {
         console.error('[DB] Error getting route centers:', error);
         return [];
@@ -1907,6 +1966,80 @@ export async function getCustomers(): Promise<any[]> {
         return parseJsonRows(result);
     } catch (error) {
         console.error('[DB] Error getting customers:', error);
+        return [];
+    }
+}
+
+/** Replace the saved banks with this list (banks removed on the server disappear too). */
+export async function saveBanks(banks: any[]): Promise<number> {
+    if (!Array.isArray(banks) || banks.length === 0) {
+        return 0;
+    }
+    const db = database || await initDatabase();
+    const now = new Date().toISOString();
+    await db.executeSql('DELETE FROM banks');
+    let saved = 0;
+    for (const bank of banks) {
+        if (bank?.id == null) {
+            continue;
+        }
+        await db.executeSql(
+            `INSERT OR REPLACE INTO banks (id, data_json, synced_at) VALUES (?, ?, ?)`,
+            [bank.id, JSON.stringify(bank), now]
+        );
+        saved += 1;
+    }
+    return saved;
+}
+
+export async function getBanks(): Promise<any[]> {
+    try {
+        const db = database || await initDatabase();
+        const result = await db.executeSql('SELECT data_json FROM banks ORDER BY id ASC');
+        return parseJsonRows(result);
+    } catch (error) {
+        console.error('[DB] Error getting banks:', error);
+        return [];
+    }
+}
+
+/** Replace the saved bank branches with this list. */
+export async function saveBankBranches(branches: any[]): Promise<number> {
+    if (!Array.isArray(branches) || branches.length === 0) {
+        return 0;
+    }
+    const db = database || await initDatabase();
+    const now = new Date().toISOString();
+    await db.executeSql('DELETE FROM bank_branches');
+    let saved = 0;
+    for (const branch of branches) {
+        if (branch?.id == null) {
+            continue;
+        }
+        const bankId = branch.bank_id ?? branch.BankID ?? null;
+        await db.executeSql(
+            `INSERT OR REPLACE INTO bank_branches (id, bank_id, data_json, synced_at) VALUES (?, ?, ?, ?)`,
+            [branch.id, bankId != null ? Number(bankId) : null, JSON.stringify(branch), now]
+        );
+        saved += 1;
+    }
+    return saved;
+}
+
+/** Saved branches, optionally only those of one bank. */
+export async function getBankBranches(bankId?: number | null): Promise<any[]> {
+    try {
+        const db = database || await initDatabase();
+        const result =
+            bankId != null
+                ? await db.executeSql(
+                      'SELECT data_json FROM bank_branches WHERE bank_id = ? ORDER BY id ASC',
+                      [bankId]
+                  )
+                : await db.executeSql('SELECT data_json FROM bank_branches ORDER BY id ASC');
+        return parseJsonRows(result);
+    } catch (error) {
+        console.error('[DB] Error getting bank branches:', error);
         return [];
     }
 }

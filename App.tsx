@@ -18,6 +18,10 @@ import { initDatabase } from "./src/services/offlineDatabase";
 import { bindAppNavigationRef, getRootRouteName } from "./src/services/offlineNavigation";
 import { isNetworkOnlineFromFlags } from "./src/utils/networkState";
 import LaunchScreen from "./src/components/LaunchScreen";
+import {
+  isAppInstanceConfigured,
+  saveAppInstanceConfig,
+} from "./src/utils/appInstanceConfig";
 
 import {
   LoginScreen,
@@ -45,8 +49,11 @@ import {
   SettingsScreen,
   OfflineMilkCollectionScreen,
   FailedSyncsScreen,
+  MemberHomeScreen,
 } from "./src/screens";
+import { getAccountType } from "./src/services/memberAuth";
 import CustomHeader from "./src/components/CustomHeader";
+import { colors } from "./src/theme/designTokens";
 
 const RootStack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -158,10 +165,16 @@ function HomeTabNavigator() {
           };
           return <Icon name={icons[route.name]} size={size} color={color} />;
         },
-        tabBarActiveTintColor: "#26A69A",
-        tabBarInactiveTintColor: "#666",
-        tabBarStyle: { backgroundColor: "#FFFFFF", height: 60 },
-        tabBarLabelStyle: { fontSize: 12 },
+        tabBarActiveTintColor: colors.primary,
+        tabBarInactiveTintColor: colors.tabInactive,
+        tabBarStyle: {
+          backgroundColor: colors.cardBg,
+          height: 62,
+          borderTopColor: colors.border,
+          borderTopWidth: 1,
+          paddingTop: 4,
+        },
+        tabBarLabelStyle: { fontSize: 11, fontWeight: "600" },
       })}
     >
       <Tab.Screen name="Home" component={DashboardScreen} />
@@ -236,9 +249,15 @@ function AppContent({
     const rootRoute = getRootRouteName(nav.getRootState());
 
     if (userToken && rootRoute === "Auth") {
-      nav.reset({
-        index: 0,
-        routes: [{ name: "Home" }],
+      // Farmers (phone + ID login) get their own home; staff get the collector app.
+      void getAccountType().then((type) => {
+        if (getRootRouteName(nav.getRootState()) !== "Auth") {
+          return;
+        }
+        nav.reset({
+          index: 0,
+          routes: [{ name: type === "member" ? "MemberHome" : "Home" }],
+        });
       });
     }
   }, [appReady, authLoading, navigationRef, userToken]);
@@ -277,6 +296,7 @@ function AppContent({
         <RootStack.Navigator screenOptions={{ headerShown: false }} initialRouteName="Auth">
           <RootStack.Screen name="Auth" component={AuthStack} />
           <RootStack.Screen name="Home" component={HomeStack} />
+          <RootStack.Screen name="MemberHome" component={MemberHomeScreen} />
         </RootStack.Navigator>
       </NavigationContainer>
     </>
@@ -287,6 +307,8 @@ export default function App() {
   const navigationRef = useRef<NavigationContainerRef<any>>(null);
   const { setNavigationRef } = useContext(AuthContext);
   const [isLaunching, setIsLaunching] = useState(true);
+  const [setupRequired, setSetupRequired] = useState(false);
+  const [setupSaving, setSetupSaving] = useState(false);
 
   useEffect(() => {
     if (navigationRef.current) {
@@ -294,36 +316,53 @@ export default function App() {
     }
   }, []);
 
-  // Initialize offline database and sync service (without network listener)
   useEffect(() => {
     const initOfflineServices = async () => {
       try {
-        // Initialize database
-        await initDatabase();
-        console.log('[APP] Offline database initialized');
+        const configured = await isAppInstanceConfigured();
+        setSetupRequired(!configured);
 
-        // Removed auto-sync on launch - sync should be user-initiated only
-        // startAutoSync(5);
-        // console.log('[APP] Auto-sync service started');
-
-        // Hide launch screen after initialization
-        console.log('[APP] Initialization complete, hiding launch screen');
-        setTimeout(() => {
-          console.log('[APP] Setting isLaunching to false');
-          setIsLaunching(false);
-        }, 2000); // Show launch screen for at least 2 seconds
-
+        if (configured) {
+          await initDatabase();
+          console.log('[APP] Offline database initialized');
+          setTimeout(() => {
+            setIsLaunching(false);
+          }, 2000);
+        }
       } catch (error) {
         console.error('[APP] Error initializing offline services:', error);
-        // Still hide launch screen even on error
-        setTimeout(() => {
-          setIsLaunching(false);
-        }, 2000);
+        const stillConfigured = await isAppInstanceConfigured().catch(() => false);
+        if (stillConfigured) {
+          setTimeout(() => {
+            setIsLaunching(false);
+          }, 2000);
+        }
       }
     };
 
-    initOfflineServices();
+    void initOfflineServices();
   }, []);
+
+  const handleAppSetupComplete = async (appName: string) => {
+    try {
+      setSetupSaving(true);
+      await saveAppInstanceConfig(appName);
+      await initDatabase();
+      console.log('[APP] App instance configured and database initialized');
+      setSetupRequired(false);
+      setTimeout(() => {
+        setIsLaunching(false);
+      }, 1200);
+    } catch (error: any) {
+      console.error('[APP] Failed to save app instance config:', error);
+      throw error;
+    } finally {
+      setSetupSaving(false);
+    }
+  };
+
+  const launchVisible = isLaunching || setupRequired;
+  const appReady = !isLaunching && !setupRequired;
 
   return (
     <View style={{ flex: 1, backgroundColor: '#26A69A' }}>
@@ -332,13 +371,18 @@ export default function App() {
           <GlobalProvider>
             <ConnectivityProvider>
               <AuthProvider>
-                <AppContent navigationRef={navigationRef} appReady={!isLaunching} />
+                <AppContent navigationRef={navigationRef} appReady={appReady} />
               </AuthProvider>
             </ConnectivityProvider>
           </GlobalProvider>
         </Store>
       </SyncProvider>
-      <LaunchScreen visible={isLaunching} />
+      <LaunchScreen
+        visible={launchVisible}
+        setupRequired={setupRequired}
+        saving={setupSaving}
+        onSetupComplete={handleAppSetupComplete}
+      />
     </View>
   );
 }

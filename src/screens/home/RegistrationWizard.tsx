@@ -1,6 +1,8 @@
-import React, { useState } from "react";
-import { View, StyleSheet, Alert } from "react-native";
+import React, { useEffect, useState } from "react";
+import { View, Text, StyleSheet } from "react-native";
 import { useNavigation } from "@react-navigation/native";
+import Icon from "react-native-vector-icons/MaterialIcons";
+import CustomAlert from "../../components/utils/customAlert";
 import MemberTypeStep from "../../components/forms/MemberTypeStep";
 import PersonalInfoForm from "../../components/forms/PersonalInfo";
 import DBUInfoForm from "../../components/forms/DBUInfo";
@@ -19,6 +21,11 @@ import {
     type MemberRegistrationData,
 } from "../../types/memberRegistration";
 import { isIndividualMemberType } from "../../utils/memberType";
+import {
+    bindRegistrationAlertListener,
+    showRegistrationErrorAlert,
+} from "../../utils/registrationAlert";
+import { colors, radii, shadows } from "../../theme/designTokens";
 
 const STEP_LABELS = [
     "Type",
@@ -35,6 +42,27 @@ export default function RegistrationWizard() {
     const [step, setStep] = useState(0);
     const [submitting, setSubmitting] = useState(false);
     const [data, setData] = useState<MemberRegistrationData>(EMPTY_MEMBER_REGISTRATION);
+    const [alertState, setAlertState] = useState({
+        visible: false,
+        title: "",
+        message: "",
+        type: "info" as "success" | "error" | "info",
+        onConfirm: undefined as (() => void) | undefined,
+    });
+
+    useEffect(() => {
+        bindRegistrationAlertListener((payload) => {
+            setAlertState({
+                visible: true,
+                title: payload.title,
+                message: payload.message,
+                type: payload.type,
+                onConfirm: undefined,
+            });
+        });
+
+        return () => bindRegistrationAlertListener(null);
+    }, []);
 
     const memberTypeName = data.member_type.member_type_name;
     const isIndividual = isIndividualMemberType(memberTypeName);
@@ -59,26 +87,27 @@ export default function RegistrationWizard() {
             });
 
             if (status === 200 || status === 201) {
-                Alert.alert("Success", "Member registered successfully.", [
-                    {
-                        text: "OK",
-                        onPress: () => {
-                            setData(EMPTY_MEMBER_REGISTRATION);
-                            setStep(0);
-                            navigation.goBack();
-                        },
+                setAlertState({
+                    visible: true,
+                    title: "Success",
+                    message: "Member registered successfully.",
+                    type: "success",
+                    onConfirm: () => {
+                        setData(EMPTY_MEMBER_REGISTRATION);
+                        setStep(0);
+                        navigation.goBack();
                     },
-                ]);
+                });
             } else {
                 const message =
                     (response as any)?.message ||
                     (response as any)?.error ||
                     JSON.stringify(response) ||
                     "Registration failed.";
-                Alert.alert("Registration Failed", message);
+                showRegistrationErrorAlert("Registration Failed", message);
             }
         } catch (error: any) {
-            Alert.alert("Error", error?.message || "Failed to register member.");
+            showRegistrationErrorAlert("Error", error?.message || "Failed to register member.");
         } finally {
             setSubmitting(false);
         }
@@ -213,18 +242,54 @@ export default function RegistrationWizard() {
 
     return (
         <View style={styles.container}>
-            <View style={styles.progressRow}>
-                {STEP_LABELS.map((label, index) => (
-                    <View
-                        key={label}
-                        style={[
-                            styles.progressDot,
-                            index <= step ? styles.progressDotActive : null,
-                        ]}
-                    />
-                ))}
+            <CustomAlert
+                visible={alertState.visible}
+                title={alertState.title}
+                message={alertState.message}
+                type={alertState.type}
+                confirmText="OK"
+                onClose={() => {
+                    const confirmAction = alertState.onConfirm;
+                    setAlertState((prev) => ({
+                        ...prev,
+                        visible: false,
+                        onConfirm: undefined,
+                    }));
+                    confirmAction?.();
+                }}
+            />
+            <View style={styles.panel}>
+                <View style={styles.progressRow}>
+                    {STEP_LABELS.map((label, index) => {
+                        const isComplete = index < step;
+                        const isCurrent = index === step;
+                        return (
+                            <View
+                                key={label}
+                                style={[
+                                    styles.progressDot,
+                                    isComplete && styles.progressDotComplete,
+                                    isCurrent && styles.progressDotCurrent,
+                                ]}
+                            />
+                        );
+                    })}
+                </View>
+
+                <View style={styles.titleRow}>
+                    <View style={styles.titleIcon}>
+                        <Icon name="groups" size={22} color={colors.textOnPrimary} />
+                    </View>
+                    <View style={styles.titleTextBlock}>
+                        <Text style={styles.pageTitle}>Member Registration</Text>
+                        <Text style={styles.stepMeta}>
+                            Step {step + 1} of {STEP_LABELS.length}
+                        </Text>
+                    </View>
+                </View>
+
+                <View style={styles.stepBody}>{renderStep()}</View>
             </View>
-            {renderStep()}
         </View>
     );
 }
@@ -232,23 +297,68 @@ export default function RegistrationWizard() {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: "#fff",
+        backgroundColor: colors.pageBg,
+    },
+    panel: {
+        flex: 1,
+        backgroundColor: colors.cardBg,
+        borderTopLeftRadius: radii.xxl,
+        borderTopRightRadius: radii.xxl,
+        marginTop: -16,
+        paddingTop: 16,
+        ...shadows.card,
     },
     progressRow: {
         flexDirection: "row",
         justifyContent: "center",
+        alignItems: "center",
         gap: 8,
-        paddingVertical: 10,
-        borderBottomWidth: 1,
-        borderBottomColor: "#e5e7eb",
+        paddingHorizontal: 20,
+        marginBottom: 14,
     },
     progressDot: {
         width: 10,
         height: 10,
         borderRadius: 5,
-        backgroundColor: "#d1d5db",
+        backgroundColor: colors.border,
     },
-    progressDotActive: {
-        backgroundColor: "#009688",
+    progressDotComplete: {
+        backgroundColor: colors.primary,
+    },
+    progressDotCurrent: {
+        backgroundColor: "transparent",
+        borderWidth: 2,
+        borderColor: colors.primary,
+    },
+    titleRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        paddingHorizontal: 20,
+        marginBottom: 8,
+        gap: 12,
+    },
+    titleIcon: {
+        width: 40,
+        height: 40,
+        borderRadius: 20,
+        backgroundColor: colors.primary,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    titleTextBlock: {
+        flex: 1,
+    },
+    pageTitle: {
+        fontSize: 20,
+        fontWeight: "700",
+        color: colors.textPrimary,
+    },
+    stepMeta: {
+        fontSize: 13,
+        color: colors.textSecondary,
+        marginTop: 2,
+    },
+    stepBody: {
+        flex: 1,
     },
 });

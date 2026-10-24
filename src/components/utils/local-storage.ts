@@ -1,12 +1,22 @@
 // utils/storage.ts
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { getMemoryAuthToken } from "../../services/authTokenStore";
 
+/**
+ * Single source of truth for API auth: memory (set by AuthContext.login) first,
+ * then persisted user profile, then the standalone `token` key.
+ */
 export async function getAuthToken(): Promise<string | null> {
     try {
+        const memoryToken = getMemoryAuthToken();
+        if (memoryToken) {
+            return memoryToken;
+        }
+
         const user = await getItem("user");
         const fromUser = user?.access_token || user?.token;
         if (typeof fromUser === "string" && fromUser.trim()) {
-            return fromUser;
+            return fromUser.trim();
         }
 
         const storedToken = await AsyncStorage.getItem("token");

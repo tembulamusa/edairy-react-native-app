@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useContext, useEffect, useState } from "react";
 import {
     View,
     Text,
@@ -9,6 +9,7 @@ import {
     Alert,
     ActivityIndicator,
     TextInput,
+    Modal,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 // @ts-ignore - library lacks TypeScript declarations in current setup
@@ -16,6 +17,8 @@ import Icon from "react-native-vector-icons/MaterialIcons";
 import { useNavigation, useFocusEffect } from "@react-navigation/native";
 import DropDownPicker from "react-native-dropdown-picker";
 import { useSync } from "../../context/SyncContext";
+import { AuthContext } from "../../AuthContext";
+import CustomAlert from "../../components/utils/customAlert";
 import fetchCommonData, { clearCommonDataCache } from "../../components/utils/fetchCommonData";
 import {
     saveMeasuringCan,
@@ -39,6 +42,17 @@ import {
     getOfflineReferenceSyncHours,
 } from "../../utils/userPreferences";
 import { notifyHeaderRefresh } from "../../utils/headerRefresh";
+import {
+    formatAppInstanceSlug,
+    formatInstanceApiHostPreview,
+    buildInstanceApiHost,
+    loadAppInstanceConfig,
+    saveAppInstanceConfig,
+} from "../../utils/appInstanceConfig";
+import {
+    yieldForProgressPaint,
+    type CoreDataProgressUpdate,
+} from "../../services/coreData";
 
 type PreferenceKey =
     | "notifications_enabled"
@@ -49,7 +63,7 @@ type PreferenceKey =
     | "dairy_name"
     | "offline_reference_sync_hours";
 
-const OFFLINE_SYNC_HOUR_OPTIONS = [2, 4, 6, 12, 24];
+const OFFLINE_SYNC_HOUR_OPTIONS = [12, 24, 48, 72];
 
 const preferenceDefaults: Record<PreferenceKey, boolean | string | number> = {
     notifications_enabled: true,
@@ -79,10 +93,14 @@ const SettingsScreen: React.FC = () => {
         }, [refreshFailedSyncCount])
     );
     const { updateOnlineReferenceData, isUpdatingOnlineData } = useSync();
+    const { logout } = useContext(AuthContext);
     const [user, setUser] = useState<any | null>(null);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [preferences, setPreferences] = useState<Record<PreferenceKey, boolean | string | number>>(preferenceDefaults);
+    const [updateProgress, setUpdateProgress] = useState<CoreDataProgressUpdate | null>(null);
+    const [showUpdateProgress, setShowUpdateProgress] = useState(false);
+    const [showUpdateSuccess, setShowUpdateSuccess] = useState(false);
 
     // Scale connection type dropdown state
     const [scaleTypeOpen, setScaleTypeOpen] = useState(false);
@@ -107,16 +125,17 @@ const SettingsScreen: React.FC = () => {
     const [syncStatus, setSyncStatus] = useState<string>("");
 
     // Server configuration states
-    const [serverDomain, setServerDomain] = useState<string>("");
-    const [serverConfigSaving, setServerConfigSaving] = useState(false);
+    const [appInstanceNameInput, setAppInstanceNameInput] = useState("");
+    const [appInstanceSaving, setAppInstanceSaving] = useState(false);
 
     // Data clearing states
     const [clearingData, setClearingData] = useState(false);
 
-    const serverConfigStorageKey = "@edairyApp:server_config";
-
     const [dairyNameInput, setDairyNameInput] = useState(DEFAULT_DAIRY_NAME);
     const [dairyNameSaving, setDairyNameSaving] = useState(false);
+
+    const appInstanceSlugPreview = formatAppInstanceSlug(appInstanceNameInput);
+    const appInstanceHostPreview = formatInstanceApiHostPreview(appInstanceSlugPreview);
 
     const loadSettings = useCallback(async () => {
         try {
@@ -160,11 +179,9 @@ const SettingsScreen: React.FC = () => {
                 setDairyNameInput(DEFAULT_DAIRY_NAME);
             }
 
-            // Load server configuration
-            const storedServerConfig = await AsyncStorage.getItem(serverConfigStorageKey);
-            if (storedServerConfig) {
-                const serverConfig = JSON.parse(storedServerConfig);
-                setServerDomain(serverConfig.domain || "");
+            const instanceConfig = await loadAppInstanceConfig();
+            if (instanceConfig?.display_name) {
+                setAppInstanceNameInput(instanceConfig.display_name);
             }
         } catch (error) {
             console.error("[Settings] Failed to load settings", error);
@@ -239,24 +256,44 @@ const SettingsScreen: React.FC = () => {
         try {
             setSyncingData(true);
             setSyncStatus("Updating online data...");
+            setUpdateProgress({
+                step: "starting",
+                label: "Preparing update…",
+                current: 0,
+                total: 9,
+                percent: 0,
+            });
+            setShowUpdateProgress(true);
+            // Paint the modal before downloads start (otherwise it can stay at 0%).
+            await yieldForProgressPaint();
 
-            const ok = await updateOnlineReferenceData();
-            if (ok) {
+            const result = await updateOnlineReferenceData((progress) => {
+                setUpdateProgress({ ...progress });
+                setSyncStatus(progress.label);
+            });
+
+            setShowUpdateProgress(false);
+            setUpdateProgress(null);
+
+            if (result.success) {
                 setSyncStatus("✓ Online data updated");
-                Alert.alert(
-                    "Update Complete",
-                    "Core offline data has been downloaded: members, customers, stores, routes, route centers, transporters, shifts, and cans."
-                );
+                setShowUpdateSuccess(true);
             } else {
-                setSyncStatus("Update failed — check your connection");
-                Alert.alert(
-                    "Update Failed",
-                    "Could not download online data. Make sure you are connected to the internet and try again."
-                );
+                const message =
+                    result.error ||
+                    "Could not download online data. Make sure you are connected to the internet and try again.";
+                setSyncStatus("Update failed");
+                Alert.alert("Update Failed", message);
             }
-        } catch (error) {
+        } catch (error: any) {
             console.error("[SETTINGS] Update online data failed:", error);
+            setShowUpdateProgress(false);
+            setUpdateProgress(null);
+            const message =
+                error?.message ||
+                "Could not download online data. Please try again.";
             setSyncStatus("Update failed — try again later");
+            Alert.alert("Update Failed", message);
         } finally {
             setSyncingData(false);
             setTimeout(() => setSyncStatus(""), 5000);
@@ -327,15 +364,12 @@ const SettingsScreen: React.FC = () => {
 
     const handleSignOut = async () => {
         try {
-            // Clear session data but preserve offline credentials
-            await AsyncStorage.multiRemove([
-                "user",
-                "token",
-                "@edairyApp:user_phone_number"
-            ]);
-
-            Alert.alert("Signed Out", "You have been signed out. Your offline login credentials are preserved.");
-            navigation.navigate("Auth" as never);
+            // AuthContext clears memory + AsyncStorage session; offline SQLite credentials stay.
+            await logout();
+            Alert.alert(
+                "Signed Out",
+                "You have been signed out. Your offline login credentials are preserved."
+            );
         } catch (error) {
             Alert.alert("Error", "Failed to sign out. Please try again.");
         }
@@ -349,45 +383,37 @@ const SettingsScreen: React.FC = () => {
         navigation.navigate("Profile" as never);
     };
 
-    const handleSaveServerConfig = async () => {
-        if (!serverDomain.trim()) {
-            Alert.alert("Error", "Please enter a valid domain or IP address.");
+    const handleSaveAppInstance = async () => {
+        const trimmed = appInstanceNameInput.trim();
+        if (!trimmed) {
+            Alert.alert("Error", "Please enter an app instance name.");
+            return;
+        }
+
+        const slug = formatAppInstanceSlug(trimmed);
+        if (!slug) {
+            Alert.alert("Error", "Please enter a valid app instance name.");
             return;
         }
 
         try {
-            setServerConfigSaving(true);
-
-            // Validate the domain format (basic validation)
-            let domainToSave = serverDomain.trim();
-            if (!domainToSave.startsWith('http://') && !domainToSave.startsWith('https://')) {
-                domainToSave = `http://${domainToSave}`;
-            }
-
-            // Remove trailing slash if present
-            domainToSave = domainToSave.replace(/\/$/, '');
-
-            // Basic URL validation
-            try {
-                new URL(domainToSave);
-            } catch {
-                Alert.alert("Error", "Please enter a valid domain or IP address (e.g., example.com or 192.168.1.100).");
-                return;
-            }
-
-            const serverConfig = { domain: domainToSave };
-            await AsyncStorage.setItem(serverConfigStorageKey, JSON.stringify(serverConfig));
+            setAppInstanceSaving(true);
+            const config = await saveAppInstanceConfig(trimmed);
+            setAppInstanceNameInput(config.display_name);
+            setDairyNameInput(config.display_name);
+            setPreferences((prev) => ({ ...prev, dairy_name: config.display_name }));
+            notifyHeaderRefresh();
 
             Alert.alert(
-                "Server Configuration Saved",
-                `Server URL updated to: ${domainToSave}\n\nYou may need to restart the app for changes to take effect.`,
+                "App Instance Updated",
+                `API host set to: ${formatInstanceApiHostPreview(config.instance_slug)}\n\nExample login URL:\n${buildInstanceApiHost(config.instance_slug)}/api/login/`,
                 [{ text: "OK" }]
             );
-        } catch (error) {
-            console.error("[Settings] Error saving server config:", error);
-            Alert.alert("Error", "Failed to save server configuration.");
+        } catch (error: any) {
+            console.error("[Settings] Error saving app instance:", error);
+            Alert.alert("Error", error?.message || "Failed to save app instance.");
         } finally {
-            setServerConfigSaving(false);
+            setAppInstanceSaving(false);
         }
     };
 
@@ -424,16 +450,17 @@ const SettingsScreen: React.FC = () => {
     if (loading) {
         return (
             <View style={styles.loadingContainer}>
-                <ActivityIndicator size="large" color="#16a34a" />
+                <ActivityIndicator size="large" color="#1E88E5" />
                 <Text style={styles.loadingText}>Loading settings...</Text>
             </View>
         );
     }
 
     return (
+        <>
         <ScrollView style={styles.container} contentContainerStyle={styles.contentContainer}>
             <View style={styles.headerCard}>
-                <Icon name="settings" size={32} color="#047857" />
+                <Icon name="settings" size={32} color="#1E88E5" />
                 <Text style={styles.headerTitle} numberOfLines={1} ellipsizeMode="tail">
                     {user?.member_details?.full_name ||
                         `${user?.first_name || ""} ${user?.last_name || ""}`.trim() ||
@@ -455,11 +482,11 @@ const SettingsScreen: React.FC = () => {
                     syncStatus.includes('✓') && { backgroundColor: '#DEF7EC', borderColor: '#16a34a' },
                     syncStatus.includes('failed') && { backgroundColor: '#FEE2E2', borderColor: '#EF4444' }
                 ]}>
-                    {syncingData && <ActivityIndicator size="small" color="#2563eb" style={{ marginRight: 8 }} />}
+                    {syncingData && <ActivityIndicator size="small" color="#1E88E5" style={{ marginRight: 8 }} />}
                     <Icon 
                         name={syncStatus.includes('✓') ? "check-circle" : syncStatus.includes('failed') ? "error" : "sync"} 
                         size={20} 
-                        color={syncStatus.includes('✓') ? "#16a34a" : syncStatus.includes('failed') ? "#EF4444" : "#2563eb"} 
+                        color={syncStatus.includes('✓') ? "#16a34a" : syncStatus.includes('failed') ? "#EF4444" : "#1E88E5"} 
                     />
                     <Text style={[
                         styles.syncText,
@@ -505,36 +532,36 @@ const SettingsScreen: React.FC = () => {
                 <Text style={styles.sectionTitle}>🌐 Server Configuration</Text>
                 <View style={styles.card}>
                     <View style={{ marginBottom: 16 }}>
-                        <Text style={styles.listTitle}>Server Domain/IP Address</Text>
+                        <Text style={styles.listTitle}>App Instance Name</Text>
                         <Text style={styles.listSubtitle}>
-                            Enter your server domain or IP address (without "/api"). This will be used for all API requests.
+                            Used to route API requests to your dairy instance (e.g. Tigania West → tigania-west).
                         </Text>
                         <TextInput
                             style={styles.serverInput}
-                            value={serverDomain}
-                            onChangeText={setServerDomain}
-                            placeholder="e.g., example.com or 192.168.1.100:8000"
+                            value={appInstanceNameInput}
+                            onChangeText={setAppInstanceNameInput}
+                            placeholder="e.g. Tigania West"
                             placeholderTextColor="#94a3b8"
-                            autoCapitalize="none"
-                            autoCorrect={false}
-                            keyboardType="url"
+                            autoCapitalize="words"
                         />
-                        <Text style={{ fontSize: 11, color: '#64748b', marginTop: 4 }}>
-                            Current: {serverDomain || "Using default server"}
-                        </Text>
+                        {appInstanceHostPreview ? (
+                            <Text style={{ fontSize: 11, color: "#64748b", marginTop: 4 }}>
+                                API host: {appInstanceHostPreview}
+                            </Text>
+                        ) : null}
                     </View>
                     <TouchableOpacity
-                        style={[styles.saveServerButton, serverConfigSaving && { opacity: 0.6 }]}
-                        onPress={handleSaveServerConfig}
-                        disabled={serverConfigSaving}
+                        style={[styles.saveServerButton, appInstanceSaving && { opacity: 0.6 }]}
+                        onPress={handleSaveAppInstance}
+                        disabled={appInstanceSaving}
                     >
-                        {serverConfigSaving ? (
+                        {appInstanceSaving ? (
                             <ActivityIndicator size="small" color="#fff" />
                         ) : (
                             <Icon name="save" size={18} color="#fff" />
                         )}
                         <Text style={styles.saveServerButtonText}>
-                            {serverConfigSaving ? "Saving..." : "Save Server Config"}
+                            {appInstanceSaving ? "Saving..." : "Save App Instance"}
                         </Text>
                     </TouchableOpacity>
                 </View>
@@ -629,13 +656,13 @@ const SettingsScreen: React.FC = () => {
                             placeholder="Select connection type"
                             style={{
                                 marginTop: 8,
-                                borderColor: '#2563eb',
+                                borderColor: '#1E88E5',
                                 borderWidth: 2,
                                 borderRadius: 8,
                                 backgroundColor: '#f8fafc'
                             }}
                             dropDownContainerStyle={{
-                                borderColor: '#2563eb',
+                                borderColor: '#1E88E5',
                                 borderWidth: 2,
                                 borderRadius: 8,
                                 backgroundColor: '#ffffff'
@@ -697,7 +724,10 @@ const SettingsScreen: React.FC = () => {
                                     DEFAULT_OFFLINE_REFERENCE_SYNC_HOURS
                             )}
                             items={OFFLINE_SYNC_HOUR_OPTIONS.map((hours) => ({
-                                label: `${hours} hour${hours === 1 ? "" : "s"}`,
+                                label:
+                                    hours % 24 === 0 && hours >= 24
+                                        ? `${hours / 24} day${hours / 24 === 1 ? "" : "s"} (${hours}h)`
+                                        : `${hours} hour${hours === 1 ? "" : "s"}`,
                                 value: hours,
                             }))}
                             setOpen={setOfflineSyncHoursOpen}
@@ -718,13 +748,13 @@ const SettingsScreen: React.FC = () => {
                             placeholder="Select sync interval"
                             style={{
                                 marginTop: 8,
-                                borderColor: '#0f766e',
+                                borderColor: '#1E88E5',
                                 borderWidth: 2,
                                 borderRadius: 8,
                                 backgroundColor: '#f8fafc',
                             }}
                             dropDownContainerStyle={{
-                                borderColor: '#0f766e',
+                                borderColor: '#1E88E5',
                                 borderWidth: 2,
                                 borderRadius: 8,
                                 backgroundColor: '#ffffff',
@@ -733,7 +763,7 @@ const SettingsScreen: React.FC = () => {
                             zIndexInverse={3050}
                         />
                         <Text style={{ fontSize: 11, color: '#64748b', marginTop: 4 }}>
-                            Default: {DEFAULT_OFFLINE_REFERENCE_SYNC_HOURS} hours from the first unsaved record. Pending records push automatically when you reconnect.
+                            Default: {DEFAULT_OFFLINE_REFERENCE_SYNC_HOURS} hours (2 days) from the first unsaved record. Pending records push automatically when you reconnect.
                         </Text>
                     </View>
                     {/* Measuring Can Selector - Only for transporters */}
@@ -868,6 +898,58 @@ const SettingsScreen: React.FC = () => {
                 <Text style={styles.signOutText}>Sign Out</Text>
             </TouchableOpacity>
         </ScrollView>
+
+            <Modal
+                visible={showUpdateProgress}
+                transparent
+                animationType="none"
+                onRequestClose={() => {}}
+            >
+                <View style={styles.progressOverlay}>
+                    <View style={styles.progressCard}>
+                        <Text style={styles.progressTitle}>Updating Online Data</Text>
+                        <Text style={styles.progressPercent}>
+                            {updateProgress?.percent ?? 0}%
+                        </Text>
+                        <View style={styles.progressBarTrack}>
+                            <View
+                                style={[
+                                    styles.progressBarFill,
+                                    {
+                                        width: `${Math.min(
+                                            100,
+                                            Math.max(0, updateProgress?.percent ?? 0)
+                                        )}%`,
+                                    },
+                                ]}
+                            />
+                        </View>
+                        <Text style={styles.progressStep}>
+                            {updateProgress?.label || "Preparing update…"}
+                        </Text>
+                        {updateProgress?.total ? (
+                            <Text style={styles.progressMeta}>
+                                Step {updateProgress.current} of {updateProgress.total}
+                            </Text>
+                        ) : null}
+                        <ActivityIndicator
+                            color="#1E88E5"
+                            style={{ marginTop: 16 }}
+                        />
+                    </View>
+                </View>
+            </Modal>
+
+            <CustomAlert
+                visible={showUpdateSuccess}
+                type="success"
+                icon="check-circle"
+                title="Update Complete"
+                message="Online data was updated successfully. Members, routes, route centers, transporters, shifts, cans, stores, and customers are ready for offline use."
+                confirmText="OK"
+                onClose={() => setShowUpdateSuccess(false)}
+            />
+        </>
     );
 };
 
@@ -891,7 +973,7 @@ const styles = StyleSheet.create({
         alignItems: "center",
         backgroundColor: "#EBF5FF",
         borderWidth: 1,
-        borderColor: "#2563eb",
+        borderColor: "#1E88E5",
         borderRadius: 12,
         padding: 12,
         marginBottom: 16,
@@ -905,7 +987,7 @@ const styles = StyleSheet.create({
     },
     headerTitle: { fontSize: 20, fontWeight: "700", color: "#0f172a" },
     headerSubtitle: { color: "#475569", fontSize: 13 },
-    headerSlogan: { color: "#26A69A", fontSize: 12, fontStyle: "italic", marginTop: 2 },
+    headerSlogan: { color: "#1E88E5", fontSize: 12, fontStyle: "italic", marginTop: 2 },
     section: { marginBottom: 24 },
     sectionTitle: { fontSize: 16, fontWeight: "700", color: "#0f172a", marginBottom: 12 },
     card: {
@@ -937,7 +1019,7 @@ const styles = StyleSheet.create({
     },
     serverInput: {
         borderWidth: 2,
-        borderColor: '#2563eb',
+        borderColor: '#1E88E5',
         borderRadius: 8,
         padding: 12,
         fontSize: 16,
@@ -946,7 +1028,7 @@ const styles = StyleSheet.create({
         color: '#0f172a',
     },
     saveServerButton: {
-        backgroundColor: "#2563eb",
+        backgroundColor: "#1E88E5",
         borderRadius: 8,
         paddingVertical: 12,
         paddingHorizontal: 16,
@@ -967,5 +1049,57 @@ const styles = StyleSheet.create({
         gap: 10,
     },
     signOutText: { color: "#fff", fontSize: 15, fontWeight: "700" },
+    progressOverlay: {
+        flex: 1,
+        backgroundColor: "rgba(15, 23, 42, 0.55)",
+        justifyContent: "center",
+        alignItems: "center",
+        padding: 24,
+    },
+    progressCard: {
+        width: "100%",
+        maxWidth: 360,
+        backgroundColor: "#ffffff",
+        borderRadius: 16,
+        paddingVertical: 28,
+        paddingHorizontal: 24,
+        alignItems: "center",
+    },
+    progressTitle: {
+        fontSize: 17,
+        fontWeight: "700",
+        color: "#0f172a",
+        marginBottom: 12,
+    },
+    progressPercent: {
+        fontSize: 36,
+        fontWeight: "800",
+        color: "#1E88E5",
+        marginBottom: 16,
+    },
+    progressBarTrack: {
+        width: "100%",
+        height: 10,
+        borderRadius: 999,
+        backgroundColor: "#e2e8f0",
+        overflow: "hidden",
+    },
+    progressBarFill: {
+        height: "100%",
+        borderRadius: 999,
+        backgroundColor: "#1E88E5",
+    },
+    progressStep: {
+        marginTop: 16,
+        fontSize: 15,
+        fontWeight: "600",
+        color: "#334155",
+        textAlign: "center",
+    },
+    progressMeta: {
+        marginTop: 6,
+        fontSize: 12,
+        color: "#64748b",
+    },
 });
 

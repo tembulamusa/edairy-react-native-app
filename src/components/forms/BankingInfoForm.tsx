@@ -15,7 +15,15 @@ import DropDownPicker from "react-native-dropdown-picker";
 import { globalStyles, getDropdownPickerModalProps } from "../../styles";
 import { renderDropdownItem } from "../../assets/styles/all";
 import { resolveDropDownPickerValue } from "../../utils/dropdownItems";
-import { fetchBanks, getBankName, toBankDropdownItems, type BankRecord } from "../../utils/bank";
+import {
+    fetchBankBranches,
+    fetchBanks,
+    getBankName,
+    toBankBranchDropdownItems,
+    toBankDropdownItems,
+    type BankBranchRecord,
+    type BankRecord,
+} from "../../utils/bank";
 import type { MemberBankingInfo } from "../../types/memberRegistration";
 
 interface BankingInfoFormProps {
@@ -71,6 +79,50 @@ const BankingInfoForm: React.FC<BankingInfoFormProps> = ({ onNext, onPrevious, i
         loadBanks();
     }, []);
 
+    // Branches of the selected bank (from Update Online Data, else the API). With none, type the branch.
+    const [branches, setBranches] = useState<BankBranchRecord[]>([]);
+    const [branchItems, setBranchItems] = useState<{ label: string; value: number }[]>([]);
+    const [branchOpen, setBranchOpen] = useState(false);
+    const [branchValue, setBranchValue] = useState<number | null>(null);
+    const [branchesLoading, setBranchesLoading] = useState(false);
+
+    useEffect(() => {
+        let cancelled = false;
+        setBranchValue(null);
+        if (bankValue == null) {
+            setBranches([]);
+            setBranchItems([]);
+            return;
+        }
+        setBranchesLoading(true);
+        fetchBankBranches(bankValue)
+            .then((list) => {
+                if (cancelled) return;
+                setBranches(list);
+                setBranchItems(toBankBranchDropdownItems(list));
+                const current = form.bank_branch.trim().toLowerCase();
+                const match = list.find((b) => b.branch_name.toLowerCase() === current);
+                setBranchValue(match ? match.id : null);
+            })
+            .catch(() => {
+                if (!cancelled) {
+                    setBranches([]);
+                    setBranchItems([]);
+                }
+            })
+            .finally(() => !cancelled && setBranchesLoading(false));
+        return () => {
+            cancelled = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [bankValue]);
+
+    const handleBranchSelect = (branchId: number | null) => {
+        setBranchValue(branchId);
+        const selected = branches.find((b) => b.id === branchId);
+        setForm((prev) => ({ ...prev, bank_branch: selected ? selected.branch_name : "" }));
+    };
+
     const handleChange = (field: keyof MemberBankingInfo, value: string) => {
         setForm((prev) => ({ ...prev, [field]: value }));
     };
@@ -82,7 +134,7 @@ const BankingInfoForm: React.FC<BankingInfoFormProps> = ({ onNext, onPrevious, i
         setBankValue(numericBankId);
 
         if (numericBankId == null) {
-            setForm((prev) => ({ ...prev, bank_id: "", bank_name: "" }));
+            setForm((prev) => ({ ...prev, bank_id: "", bank_name: "", bank_branch: "" }));
             return;
         }
 
@@ -114,7 +166,10 @@ const BankingInfoForm: React.FC<BankingInfoFormProps> = ({ onNext, onPrevious, i
                 nestedScrollEnabled
                 contentContainerStyle={styles.container}
                 keyboardShouldPersistTaps="handled"
-                onScrollBeginDrag={() => bankOpen && setBankOpen(false)}
+                onScrollBeginDrag={() => {
+                    if (bankOpen) setBankOpen(false);
+                    if (branchOpen) setBranchOpen(false);
+                }}
             >
                 <Text style={globalStyles.pageTitle}>Member Registration</Text>
                 <Text style={globalStyles.pageSubTitle}>Banking Details</Text>
@@ -124,7 +179,7 @@ const BankingInfoForm: React.FC<BankingInfoFormProps> = ({ onNext, onPrevious, i
                         Bank <Text style={styles.required}>*</Text>
                     </Text>
                     {loading ? (
-                        <ActivityIndicator size="small" color="#009688" style={{ marginVertical: 12 }} />
+                        <ActivityIndicator size="small" color="#1E88E5" style={{ marginVertical: 12 }} />
                     ) : (
                         <DropDownPicker
                             {...getDropdownPickerModalProps("Select bank")}
@@ -156,12 +211,41 @@ const BankingInfoForm: React.FC<BankingInfoFormProps> = ({ onNext, onPrevious, i
                     <Text style={globalStyles.label}>
                         Bank Branch <Text style={styles.required}>*</Text>
                     </Text>
-                    <TextInput
-                        style={[globalStyles.input, styles.input]}
-                        value={form.bank_branch}
-                        onChangeText={(v) => handleChange("bank_branch", v)}
-                        placeholder="Branch name or code"
-                    />
+                    {branchesLoading ? (
+                        <ActivityIndicator size="small" color="#1E88E5" style={{ marginVertical: 12 }} />
+                    ) : branchItems.length > 0 ? (
+                        <DropDownPicker
+                            {...getDropdownPickerModalProps("Select branch")}
+                            open={branchOpen}
+                            value={branchValue}
+                            items={branchItems}
+                            setOpen={setBranchOpen}
+                            setValue={(valueOrCallback) => {
+                                const nextValue = resolveDropDownPickerValue(valueOrCallback, branchValue);
+                                handleBranchSelect(nextValue as number | null);
+                            }}
+                            setItems={setBranchItems}
+                            placeholder="Select branch"
+                            searchable
+                            searchPlaceholder="Search branch..."
+                            renderListItem={renderDropdownItem}
+                            style={globalStyles.basedropdown}
+                            dropDownContainerStyle={[
+                                globalStyles.basedropdown,
+                                globalStyles.dropdownListContainer,
+                            ]}
+                            zIndex={7000}
+                            zIndexInverse={2000}
+                        />
+                    ) : (
+                        <TextInput
+                            style={[globalStyles.input, styles.input]}
+                            value={form.bank_branch}
+                            onChangeText={(v) => handleChange("bank_branch", v)}
+                            placeholder={bankValue ? "No branches saved for this bank — type the branch" : "Select a bank first"}
+                            editable={bankValue != null}
+                        />
+                    )}
                 </View>
 
                 <View>
@@ -190,7 +274,7 @@ const BankingInfoForm: React.FC<BankingInfoFormProps> = ({ onNext, onPrevious, i
 
                 <View style={globalStyles.navRow}>
                     <TouchableOpacity style={globalStyles.navButtonOutline} onPress={onPrevious}>
-                        <Text style={[globalStyles.navButtonText, { color: "#009688" }]}>← Previous</Text>
+                        <Text style={globalStyles.navButtonTextOutline}>← Previous</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={globalStyles.navButtonFilled} onPress={handleNext}>
                         <Text style={globalStyles.navButtonText}>Next →</Text>

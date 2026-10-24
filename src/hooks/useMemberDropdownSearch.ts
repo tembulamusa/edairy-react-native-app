@@ -1,8 +1,11 @@
 import { useCallback, useRef } from "react";
 import {
+    filterCashoutMemberDropdownItems,
     filterMemberDropdownItems,
     mergeRecordsById,
+    searchCashoutMembersOnServer,
     searchMembersOnServer,
+    toCashoutMemberDropdownItems,
     toMemberDropdownItems,
 } from "../utils/referenceDataFetch";
 
@@ -17,6 +20,8 @@ type UseMemberDropdownSearchOptions = {
     logContext: string;
     remoteSearchEnabled?: boolean;
     searchDebounceMs?: number;
+    /** Cashouts: also match phone, member ID and ID number; labels show the phone. */
+    extendedSearch?: boolean;
 };
 
 export default function useMemberDropdownSearch({
@@ -28,7 +33,11 @@ export default function useMemberDropdownSearch({
     logContext,
     remoteSearchEnabled = true,
     searchDebounceMs = 400,
+    extendedSearch = false,
 }: UseMemberDropdownSearchOptions) {
+    const filterItems = extendedSearch ? filterCashoutMemberDropdownItems : filterMemberDropdownItems;
+    const toItems = extendedSearch ? toCashoutMemberDropdownItems : toMemberDropdownItems;
+    const searchServer = extendedSearch ? searchCashoutMembersOnServer : searchMembersOnServer;
     const membersRef = useRef(members);
     const allMemberItemsRef = useRef(allMemberItems);
     const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -45,7 +54,7 @@ export default function useMemberDropdownSearch({
         (searchText: string) => {
             const currentMembers = membersRef.current;
             const currentAllItems = allMemberItemsRef.current;
-            const localFiltered = filterMemberDropdownItems(
+            const localFiltered = filterItems(
                 currentAllItems,
                 currentMembers,
                 searchText
@@ -65,7 +74,7 @@ export default function useMemberDropdownSearch({
                 const requestId = ++searchRequestRef.current;
 
                 try {
-                    const fetched = await searchMembersOnServer(normalized, logContext);
+                    const fetched = await searchServer(normalized, logContext);
                     if (requestId !== searchRequestRef.current) {
                         return;
                     }
@@ -77,12 +86,12 @@ export default function useMemberDropdownSearch({
                         membersRef.current,
                         fetched
                     );
-                    const mergedItems = toMemberDropdownItems(mergedMembers);
+                    const mergedItems = toItems(mergedMembers);
 
                     setMembers(mergedMembers);
                     setAllMemberItems(mergedItems);
                     setMemberItems(
-                        filterMemberDropdownItems(
+                        filterItems(
                             mergedItems,
                             mergedMembers,
                             searchText
@@ -94,6 +103,9 @@ export default function useMemberDropdownSearch({
             }, searchDebounceMs);
         },
         [
+            filterItems,
+            toItems,
+            searchServer,
             logContext,
             remoteSearchEnabled,
             searchDebounceMs,

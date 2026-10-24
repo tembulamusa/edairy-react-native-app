@@ -1,9 +1,10 @@
 // src/styles/styles.ts
 import { Dimensions, StyleSheet } from "react-native";
+import { colors, radii } from "./theme/designTokens";
 
 const windowHeight = Dimensions.get("window").height;
 
-export const DROPDOWN_MODAL_HEADER_COLOR = "#1b7f74";
+export const DROPDOWN_MODAL_HEADER_COLOR = colors.primary;
 
 export const globalStyles = StyleSheet.create({
 
@@ -16,14 +17,14 @@ export const globalStyles = StyleSheet.create({
         color: "#111827", // text-gray-900
     },
     button: {
-        backgroundColor: "#0d9488", // teal-600
-        borderRadius: 9999,
+        backgroundColor: colors.primary,
+        borderRadius: radii.pill,
         paddingVertical: 12,
         alignItems: "center",
         marginTop: 10,
     },
     buttonText: {
-        color: "#fff",
+        color: colors.textOnPrimary,
         fontWeight: "600",
         fontSize: 18,
     },
@@ -46,17 +47,18 @@ export const globalStyles = StyleSheet.create({
     dashboardGrid: {
         flexDirection: 'row',
         flexWrap: 'wrap',
-        justifyContent: 'space-between',
+        justifyContent: 'flex-start',
+        gap: 12,
         padding: 8,
     },
 
     dashboardLink: {
-        width: '22%',
+        width: '30%',
         aspectRatio: 1,
         borderRadius: 12,
         alignItems: 'center',
         justifyContent: 'center',
-        marginBottom: 25,
+        marginBottom: 12,
     },
     dashboardLinkIcon: {
         padding: 20,
@@ -131,14 +133,14 @@ export const globalStyles = StyleSheet.create({
     },
     actionButton: {
         flex: 1,
-        backgroundColor: "#009688",
+        backgroundColor: colors.primary,
         paddingVertical: 12,
         marginHorizontal: 5,
-        borderRadius: 20,
+        borderRadius: radii.xl,
         alignItems: "center",
     },
     actionButtonText: {
-        color: "#fff",
+        color: colors.textOnPrimary,
         fontSize: 14,
         fontWeight: "600",
     },
@@ -149,23 +151,28 @@ export const globalStyles = StyleSheet.create({
     },
     navButtonOutline: {
         flex: 1,
-        borderWidth: 1,
-        borderColor: "#009688",
+        borderWidth: 1.5,
+        borderColor: colors.primary,
         paddingVertical: 12,
         marginRight: 5,
-        borderRadius: 20,
+        borderRadius: radii.xl,
         alignItems: "center",
     },
     navButtonFilled: {
         flex: 1,
-        backgroundColor: "#009688",
+        backgroundColor: colors.primary,
         paddingVertical: 12,
         marginLeft: 5,
-        borderRadius: 20,
+        borderRadius: radii.xl,
         alignItems: "center",
     },
     navButtonText: {
-        color: "#fff",
+        color: colors.textOnPrimary,
+        fontSize: 14,
+        fontWeight: "600",
+    },
+    navButtonTextOutline: {
+        color: colors.primary,
         fontSize: 14,
         fontWeight: "600",
     },
@@ -217,27 +224,27 @@ export const globalStyles = StyleSheet.create({
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
-        backgroundColor: "#009688",
-        borderRadius: 20,
+        backgroundColor: colors.primary,
+        borderRadius: radii.xl,
         paddingVertical: 10,
         paddingHorizontal: 18,
         marginTop: 20,
         alignSelf: "flex-end",
     },
     nextButtonText: {
-        color: "#fff",
+        color: colors.textOnPrimary,
         fontSize: 14,
         fontWeight: "600",
         marginRight: 6,
     },
     smallButton: {
-        backgroundColor: "#009688",
+        backgroundColor: colors.primary,
         paddingHorizontal: 18,
         paddingVertical: 12,
         borderRadius: 25,
         alignSelf: "flex-end",
     },
-    smallButtonText: { color: "#fff", fontSize: 14, fontWeight: "600" },
+    smallButtonText: { color: colors.textOnPrimary, fontSize: 14, fontWeight: "600" },
     radioOption: {
         flexDirection: "row",
         alignItems: "center",
@@ -248,10 +255,10 @@ export const globalStyles = StyleSheet.create({
         height: 18,
         borderRadius: 9,
         borderWidth: 2,
-        borderColor: "#009688",
+        borderColor: colors.primary,
         marginRight: 6,
     },
-    radioSelected: { backgroundColor: "#009688" },
+    radioSelected: { backgroundColor: colors.primary },
     radioLabel: { fontSize: 14, color: "#374151" },
     label: {
         fontSize: 14,
@@ -262,7 +269,7 @@ export const globalStyles = StyleSheet.create({
     title: {
         fontSize: 22,
         fontWeight: "700",
-        color: "#0f766e",
+        color: colors.primaryDark,
         textAlign: "left",
         marginBottom: 4,
     },
@@ -298,7 +305,7 @@ export const globalStyles = StyleSheet.create({
         paddingVertical: 6,
         borderRadius: 8,
     },
-    smallEditText: { color: "#0f766e", fontWeight: "600" },
+    smallEditText: { color: colors.primary, fontWeight: "600" },
 
     // row: { flexDirection: "row", justifyContent: "space-between", marginBottom: 8 },
     rowLabel: { color: "#6b7280", fontSize: 13, flex: 0.45 },
@@ -321,24 +328,27 @@ export const globalStyles = StyleSheet.create({
     footer: { flexDirection: "row", justifyContent: "space-between", marginTop: 18 },
     finishButtonOutline: {
         flex: 1,
-        borderWidth: 1,
-        borderColor: "#0f766e",
+        borderWidth: 1.5,
+        borderColor: colors.primary,
         paddingVertical: 12,
         marginRight: 10,
-        borderRadius: 20,
+        borderRadius: radii.xl,
         alignItems: "center",
     },
-    finishButtonOutlineText: { color: "#0f766e", fontWeight: "600" },
+    finishButtonOutlineText: { color: colors.primary, fontWeight: "600" },
 
     finishButton: {
         flex: 1,
-        backgroundColor: "#0f766e",
+        backgroundColor: colors.primary,
         paddingVertical: 12,
         marginLeft: 10,
-        borderRadius: 20,
+        borderRadius: radii.xl,
         alignItems: "center",
     },
-    finishButtonText: { color: "#fff", fontWeight: "700", fontSize: 15 },
+    finishButtonText: { color: colors.textOnPrimary, fontWeight: "700", fontSize: 15 },
+    disabledButton: {
+        opacity: 0.55,
+    },
 });
 
 /** Compact modal dropdown for use inside screen ScrollViews. */

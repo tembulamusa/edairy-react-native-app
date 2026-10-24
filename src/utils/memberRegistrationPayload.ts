@@ -195,6 +195,8 @@ export function buildMemberRegistrationFormData(data: MemberRegistrationData): F
 
     appendField(formData, "member_type_id", toPositiveIntString(memberTypeId) || "3");
     appendField(formData, "first_name", personal.first_name);
+    appendField(formData, "last_name", personal.last_name, { skipEmpty: true });
+    appendField(formData, "gender", personal.gender.toUpperCase(), { skipEmpty: true });
     appendField(formData, "route_id", toPositiveIntString(farm.route_id) || "");
     appendField(formData, "member_no", farm.member_no);
     appendField(formData, "primary_phone", personal.primary_phone);
@@ -206,18 +208,18 @@ export function buildMemberRegistrationFormData(data: MemberRegistrationData): F
     appendField(formData, "birth_city", personal.birth_city, { skipEmpty: true });
 
     if (isIndividual) {
-        appendField(formData, "last_name", personal.last_name, { skipEmpty: true });
         appendField(formData, "other_names", personal.other_names, { skipEmpty: true });
         appendField(formData, "id_no", personal.id_no, { skipEmpty: true });
         appendField(formData, "date_of_birth", personal.date_of_birth, { skipEmpty: true });
-        appendField(formData, "gender", personal.gender.toUpperCase(), { skipEmpty: true });
         appendField(formData, "marital_status", personal.marital_status.toUpperCase(), { skipEmpty: true });
         appendField(formData, "id_date_of_issue", personal.id_date_of_issue, { skipEmpty: true });
         appendField(formData, "title", personal.title, { skipEmpty: true });
         buildNextOfKinsFields(formData, next_of_kins);
-        appendReactNativeFormFile(formData, "id_front_photo", photos.id_front_photo);
-        appendReactNativeFormFile(formData, "id_back_photo", photos.id_back_photo);
     }
+
+    // Optional photos: only attached when taken.
+    appendReactNativeFormFile(formData, "id_front_photo", photos.id_front_photo);
+    appendReactNativeFormFile(formData, "id_back_photo", photos.id_back_photo);
 
     appendField(formData, "bank_id", toPositiveIntString(banking.bank_id) || "");
     appendField(formData, "bank_branch", banking.bank_branch);

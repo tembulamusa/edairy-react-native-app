@@ -3,7 +3,7 @@ import NetInfo from '@react-native-community/netinfo';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import makeRequest from '../components/utils/makeRequest';
 import { checkConnectivity } from './connectivity';
-import { refreshCoreDataFromServer } from './coreData';
+import { refreshCoreDataFromServer, type CoreDataRefreshResult, type CoreDataProgressCallback } from './coreData';
 import {
     buildMemberKilosJournalPayload,
     type MemberKilosJournalPayload,
@@ -18,6 +18,7 @@ import {
     MAX_OFFLINE_COLLECTION_RETRIES,
     getRetryableOfflineCollectionCount,
 } from './offlineDatabase';
+import { getAuthToken } from '../components/utils/local-storage';
 
 let syncInterval: NodeJS.Timeout | null = null;
 
@@ -35,12 +36,10 @@ const loginWithStoredCredentials = async (): Promise<boolean> => {
     }
 };
 
-// Check if user is logged in
+// Check if user is logged in (same source of truth as API requests)
 const isLoggedIn = async (): Promise<boolean> => {
     try {
-        const token =
-            (await AsyncStorage.getItem('token')) ||
-            (await AsyncStorage.getItem('userToken'));
+        const token = await getAuthToken();
         return !!token;
     } catch (error) {
         console.error('[SYNC] Error checking login status:', error);
@@ -280,8 +279,13 @@ export type MandatoryOfflineRefreshResult = {
 };
 
 /** Download core offline lists (members, routes, customers, stores, etc.) into SQLite. */
-export const refreshOfflineReferenceData = async (): Promise<boolean> => {
-    return refreshCoreDataFromServer({ logContext: "UpdateOnlineData" });
+export const refreshOfflineReferenceData = async (
+    onProgress?: CoreDataProgressCallback
+): Promise<CoreDataRefreshResult> => {
+    return refreshCoreDataFromServer({
+        logContext: "UpdateOnlineData",
+        onProgress,
+    });
 };
 
 /** Push pending offline transactions to the server. Reference data is not refreshed here. */
@@ -623,14 +627,15 @@ const performOfflineReAuthentication = async (triggerSync: () => Promise<{ succe
             console.log('[SYNC] Re-authentication successful, updating credentials...');
 
             const newToken = response.access_token;
+            const { setMemoryAuthToken } = await import('./authTokenStore');
+            const { saveUserProfileToAsyncStorage } = await import('../utils/userProfileStorage');
 
-            // Import AuthContext and update login
-            const { login } = (await import('../AuthContext')).default || (await import('../AuthContext'));
-            await login(newToken);
-
-            // Update AsyncStorage with new user data
-            const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
-            await AsyncStorage.setItem("user", JSON.stringify(response));
+            setMemoryAuthToken(newToken);
+            await AsyncStorage.setItem('token', newToken);
+            await saveUserProfileToAsyncStorage(
+                { ...(response && typeof response === 'object' ? response : {}), token: newToken, access_token: newToken },
+                newToken
+            );
 
             // Update SQLite with fresh credentials
             const { saveOfflineCredentials } = await import('./offlineDatabase');
