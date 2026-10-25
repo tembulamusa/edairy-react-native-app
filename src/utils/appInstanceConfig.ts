@@ -9,7 +9,7 @@ export const DEFAULT_API_HOST = `https://api.dev.${API_ROOT_DOMAIN}`;
 /** Backend port on the dev PC. */
 export const DEVELOPMENT_API_PORT = 8080;
 /** Last-resort fallback if Metro can't tell us the PC's LAN address. */
-const DEVELOPMENT_API_FALLBACK_HOST = `http://192.168.1.5:${DEVELOPMENT_API_PORT}`;
+const DEVELOPMENT_API_FALLBACK_HOST = `http://192.168.100.7:${DEVELOPMENT_API_PORT}`;
 /** Served by metro.config.js: returns { host: "http://<PC LAN IP>:8080" }. */
 const DEV_API_HOST_PATH = "/edairy-dev-api-host";
 

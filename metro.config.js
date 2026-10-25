@@ -5,7 +5,7 @@ const defaultConfig = getDefaultConfig(__dirname);
 
 const DEV_API_PORT = 8080;
 /** Leave empty to auto-detect this PC's LAN IPv4 (as ipconfig shows it); set an IP only to pin one. */
-const DEV_API_LAN_IP = "192.168.1.5";
+const DEV_API_LAN_IP = "192.168.100.7";
 const DEV_API_HOST_PATH = "/edairy-dev-api-host";
 const VIRTUAL_ADAPTER = /vethernet|wsl|hyper-v|virtualbox|vmware|docker|warp|loopback|bluetooth/i;
 const WIRELESS_ADAPTER = /wi-?fi|wlan|wireless/i;
