@@ -1,6 +1,7 @@
 // utils/storage.ts
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getMemoryAuthToken } from "../../services/authTokenStore";
+import { clearSavedSessionOnLaunch } from "../../services/launchSession";
 
 /**
  * Single source of truth for API auth: memory (set by AuthContext.login) first,
@@ -12,6 +13,8 @@ export async function getAuthToken(): Promise<string | null> {
         if (memoryToken) {
             return memoryToken;
         }
+        // Signed-in tokens live in memory; a token stored by a previous launch is never reused.
+        await clearSavedSessionOnLaunch();
 
         const user = await getItem("user");
         const fromUser = user?.access_token || user?.token;

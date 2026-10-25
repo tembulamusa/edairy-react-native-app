@@ -7,6 +7,7 @@ import React, {
     ReactNode,
 } from "react";
 import { Alert } from "react-native";
+import { clearSavedSessionOnLaunch } from "./services/launchSession";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import NetInfo from "@react-native-community/netinfo";
 import jwtDecode from "jwt-decode";
@@ -298,6 +299,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     useEffect(() => {
         const loadToken = async () => {
             try {
+                // No automatic sign-in: clear the previous launch's session so the app opens at Login.
+                await clearSavedSessionOnLaunch();
                 const [token, offlineSessionFlag] = await Promise.all([
                     AsyncStorage.getItem("token"),
                     AsyncStorage.getItem(OFFLINE_SESSION_KEY),
