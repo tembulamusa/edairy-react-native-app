@@ -30,9 +30,10 @@ const TAG_TEXT: Record<string, string> = {
     min: "is too short",
     email: "must be a valid email address",
     numeric: "must be a number",
+    oneof: "must be one of the allowed values",
 };
 
-/** Turns Go validator text ("Key: 'X.FirstName' Error:Field validation for 'FirstName' failed on the 'required' tag") into sentences. */
+/** Turns Go validator text into sentences. */
 function humanizeValidation(text: string): string {
     const re = /Field validation for '([^']+)' failed on the '([^']+)' tag/g;
     const lines: string[] = [];
@@ -41,6 +42,55 @@ function humanizeValidation(text: string): string {
         lines.push(`${fieldLabel(m[1])} ${TAG_TEXT[m[2]] ?? `is not valid (${m[2]})`}.`);
     }
     return lines.length ? lines.join("\n") : text;
+}
+
+/**
+ * Map known API/storage failures to clear next steps for the user.
+ * Keeps already-friendly API messages unchanged.
+ */
+function humanizeKnownApiErrors(text: string): string {
+    const trimmed = text.trim();
+    if (!trimmed) return trimmed;
+    const lower = trimmed.toLowerCase();
+
+    if (
+        lower === "failed to create member" ||
+        lower === "the member could not be registered." ||
+        lower === "could not register the member"
+    ) {
+        return (
+            "Registration failed on the server. Check required fields (name, phone, gender, member type, PIN). " +
+            "If you attached photos, try again without them. Also make sure the member number and ID number are not already registered."
+        );
+    }
+
+    if (lower.includes("permission denied") || (lower.includes("cannot write") && lower.includes("photo"))) {
+        return (
+            "The server could not save the member photos. Remove the ID/passport photos and register again, " +
+            "or contact support if this keeps happening."
+        );
+    }
+
+    if (lower.includes("could not save the") && lower.includes("photo")) {
+        return trimmed;
+    }
+
+    if (lower.includes("retake the photo") || lower.includes("could not read the")) {
+        return trimmed;
+    }
+
+    if (lower.includes("already registered")) {
+        return trimmed;
+    }
+
+    if (lower.includes("foreign key") || lower.includes("re-select")) {
+        return (
+            "A selected value is invalid (member type, route, or bank). " +
+            "Go back, re-select those fields, and try again."
+        );
+    }
+
+    return trimmed;
 }
 
 function flatten(value: unknown): string {
@@ -74,7 +124,16 @@ export function serverErrorMessage(status: number, response: any, fallback = "Th
         flatten(response?.message) ||
         flatten(response?.detail) ||
         (typeof response === "string" ? response.trim() : "");
-    const text = raw ? humanizeValidation(raw) : "";
+    const text = raw ? humanizeKnownApiErrors(humanizeValidation(raw)) : "";
     if (text) return text;
+    if (status === 503) {
+        return "The server is temporarily unavailable. Please try again in a moment.";
+    }
+    if (status === 409) {
+        return "This member appears to be already registered. Check the member number and ID number.";
+    }
+    if (status === 422 || status === 400) {
+        return `${fallback} Check the form for missing or invalid fields.`;
+    }
     return status ? `${fallback} (server returned HTTP ${status})` : fallback;
 }

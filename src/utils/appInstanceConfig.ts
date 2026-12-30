@@ -6,11 +6,11 @@ export const APP_INSTANCE_CONFIG_KEY = "@edairyApp:app_instance_config";
 export const SERVER_CONFIG_KEY = "@edairyApp:server_config";
 export const API_ROOT_DOMAIN = "edairy.africa";
 export const DEFAULT_API_HOST = `https://api.dev.${API_ROOT_DOMAIN}`;
-/** Backend port on the dev PC. */
+/** Backend port on the local/LAN API when not using api.dev. */
 export const DEVELOPMENT_API_PORT = 8080;
-/** Last-resort fallback if Metro can't tell us the PC's LAN address. */
-const DEVELOPMENT_API_FALLBACK_HOST = `http://192.168.100.7:${DEVELOPMENT_API_PORT}`;
-/** Served by metro.config.js: returns { host: "http://<PC LAN IP>:8080" }. */
+/** Cloud/dev API used for __DEV__ builds (api.dev.edairy.africa). */
+const DEVELOPMENT_API_HOST = DEFAULT_API_HOST;
+/** Served by metro.config.js: returns { host: "..." }. */
 const DEV_API_HOST_PATH = "/edairy-dev-api-host";
 
 let cachedDevApiHost: string | null = null;
@@ -23,8 +23,7 @@ function getMetroOrigin(): string | null {
 }
 
 /**
- * In dev, resolve the backend on the same LAN as the PC running Metro.
- * Order: Metro's detected LAN IP → Metro host itself (if not localhost) → fallback.
+ * In dev, prefer api.dev; Metro can override via /edairy-dev-api-host.
  */
 async function resolveDevelopmentApiHost(): Promise<string> {
     if (cachedDevApiHost) {
@@ -47,16 +46,11 @@ async function resolveDevelopmentApiHost(): Promise<string> {
         } catch (error) {
             console.warn("[AppInstance] Could not get dev API host from Metro:", error);
         }
-
-        const metroHost = metroOrigin.replace(/^https?:\/\//, "").replace(/:\d+$/, "");
-        if (!/^(localhost|127\.0\.0\.1|10\.0\.2\.2)$/.test(metroHost)) {
-            cachedDevApiHost = `http://${metroHost}:${DEVELOPMENT_API_PORT}`;
-            return cachedDevApiHost;
-        }
     }
 
-    console.warn(`[AppInstance] Falling back to ${DEVELOPMENT_API_FALLBACK_HOST}`);
-    return DEVELOPMENT_API_FALLBACK_HOST;
+    cachedDevApiHost = DEVELOPMENT_API_HOST;
+    console.log(`[AppInstance] Dev API host: ${cachedDevApiHost}`);
+    return cachedDevApiHost;
 }
 
 export type AppInstanceConfig = {

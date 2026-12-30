@@ -1,6 +1,22 @@
 const filterBluetoothDevices = async (
-    devices: any[] = [], deviceType: 'scale' | 'printer' = 'scale'
+    devices: any[] = [],
+    deviceType: 'scale' | 'printer' | 'analyzer' = 'scale'
 ) => {
+    if (deviceType === 'analyzer') {
+        const analyzerKeywords = [
+            'maestro', 'sumo', 'lactoscan', 'milko', 'analyzer', 'analyser',
+            'milk', 'rs232', 'serial', 'spp', 'uart', 'hc-05', 'hc-06', 'jdy', 'linvor',
+        ];
+        return devices.filter((device) => {
+            const deviceName = (device.name || '').toLowerCase();
+            const match = analyzerKeywords.some((k) => deviceName.includes(k));
+            if (match) {
+                console.log(`✅ Including analyzer device: ${device.name || 'Unnamed'} (${device.address})`);
+            }
+            return match;
+        });
+    }
+
     if (deviceType === 'printer') {
         // Printer filtering - prioritize InnerPrinter
         return devices.filter(device => {

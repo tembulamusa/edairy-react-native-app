@@ -13,7 +13,7 @@ import {
 } from "react-native";
 import { launchCamera, launchImageLibrary, Asset } from "react-native-image-picker";
 import { globalStyles } from "../../styles";
-import { compressImageForID } from "../utils/imageCompression";
+import { prepareDocumentImage, validateImageSize } from "../utils/imageCompression";
 import { sanitizeImageAsset } from "../../utils/reactNativeFormData";
 import type { MemberPhotoUploads } from "../../types/memberRegistration";
 import { colors, radii } from "../../theme/designTokens";
@@ -55,10 +55,27 @@ const MemberPhotosForm: React.FC<MemberPhotosFormProps> = ({
     const processImage = async (key: PhotoKey, asset: Asset) => {
         setCompressingKey(key);
         try {
-            const compressed = await compressImageForID(asset);
-            setPhotos((prev) => ({ ...prev, [key]: sanitizeImageAsset(compressed) }));
-        } catch {
-            setPhotos((prev) => ({ ...prev, [key]: sanitizeImageAsset(asset) }));
+            const prepared = await prepareDocumentImage(asset);
+            if (!prepared.width || !prepared.height || !prepared.fileSize) {
+                Alert.alert(
+                    "Photo incomplete",
+                    "Could not read the photo size. Please retake or pick another image."
+                );
+                return;
+            }
+            if (!validateImageSize(prepared)) {
+                Alert.alert(
+                    "Photo too large",
+                    "Please use a clearer, smaller photo under 500KB."
+                );
+                return;
+            }
+            setPhotos((prev) => ({ ...prev, [key]: sanitizeImageAsset(prepared) }));
+        } catch (error: any) {
+            Alert.alert(
+                "Photo processing failed",
+                error?.message || "Please retake the photo and try again."
+            );
         } finally {
             setCompressingKey(null);
         }

@@ -5,6 +5,13 @@ import {
     MemberKilosJournalPayload,
     MemberKilosRecordedEntry,
 } from "./memberKilosJournalPayload";
+import {
+    formatEntryPaymentDetail,
+    formatEntryQualityDetail,
+    entryHasQuality,
+    formatTotalPayHeading,
+    resolveGroupPricingModel,
+} from "./memberKilosEntryDisplay";
 import { buildReceiptCompanyHeaderBlock } from "./receiptHeader";
 
 export type MemberReceiptLine = {
@@ -17,6 +24,14 @@ export type MemberReceiptLine = {
     tare_weight?: number;
     batch_no?: string;
     journal_date?: string;
+    fat_pct?: number;
+    snf_pct?: number;
+    temperature_c?: number;
+    clr?: number;
+    protein_pct?: number;
+    qbp_pricing_mode?: string;
+    effective_rate_per_kg?: number | null;
+    line_gross_amount?: number | null;
 };
 
 export type MemberReceiptGroup = {
@@ -27,6 +42,7 @@ export type MemberReceiptGroup = {
     totalQuantity: number;
     totalGross: number;
     totalTare: number;
+    totalLineGross: number;
 };
 
 export type BuildMemberKilosReceiptsInput = {
@@ -196,6 +212,15 @@ function mapSourceEntryToReceiptLine(
     const entryMember = entry?.member ?? resolveMember(entryMemberId, commonData);
     const quantity = Number(entry?.quantity ?? entry?.net ?? 0);
 
+    const effectiveRate =
+        entry?.effective_rate_per_kg != null
+            ? Number(entry.effective_rate_per_kg)
+            : undefined;
+    const lineGross =
+        entry?.line_gross_amount != null
+            ? Number(entry.line_gross_amount)
+            : undefined;
+
     return {
         member_id: entryMemberId,
         member_label: getMemberEntryLabel(entryMember, entryMemberId, entry),
@@ -207,6 +232,16 @@ function mapSourceEntryToReceiptLine(
         tare_weight: entry?.tare_weight != null ? Number(entry.tare_weight) : undefined,
         batch_no: entry?.batch_no,
         journal_date: entry?.journal_date,
+        fat_pct: entry?.fat_pct != null ? Number(entry.fat_pct) : undefined,
+        snf_pct: entry?.snf_pct != null ? Number(entry.snf_pct) : undefined,
+        temperature_c:
+            entry?.temperature_c != null ? Number(entry.temperature_c) : undefined,
+        clr: entry?.clr != null ? Number(entry.clr) : undefined,
+        protein_pct:
+            entry?.protein_pct != null ? Number(entry.protein_pct) : undefined,
+        qbp_pricing_mode: entry?.qbp_pricing_mode,
+        effective_rate_per_kg: effectiveRate,
+        line_gross_amount: lineGross,
     };
 }
 
@@ -241,6 +276,17 @@ function enrichEntriesWithLocalData(
             quantity: Number(
                 entry.quantity ?? entry.net ?? local.net ?? local.quantity ?? 0
             ),
+            fat_pct: entry.fat_pct ?? local.fat_pct,
+            snf_pct: entry.snf_pct ?? local.snf_pct,
+            temperature_c: entry.temperature_c ?? local.temperature_c,
+            clr: entry.clr ?? local.clr,
+            protein_pct: entry.protein_pct ?? local.protein_pct,
+            lactose_pct: entry.lactose_pct ?? local.lactose_pct,
+            added_water_pct: entry.added_water_pct ?? local.added_water_pct,
+            effective_rate_per_kg:
+                entry.effective_rate_per_kg ?? local.effective_rate_per_kg,
+            line_gross_amount: entry.line_gross_amount ?? local.line_gross_amount,
+            qbp_pricing_mode: entry.qbp_pricing_mode ?? local.qbp_pricing_mode,
         };
     });
 }
@@ -314,6 +360,14 @@ export function buildMemberReceiptGroups(
             (sum, line) => sum + line.quantity,
             0
         );
+        const totalLineGross = memberEntries.reduce(
+            (sum, line) =>
+                sum +
+                (line.line_gross_amount != null && Number.isFinite(line.line_gross_amount)
+                    ? line.line_gross_amount
+                    : 0),
+            0
+        );
 
         groups.push({
             member_id: memberId,
@@ -325,6 +379,7 @@ export function buildMemberReceiptGroups(
             totalQuantity,
             totalGross,
             totalTare,
+            totalLineGross,
         });
     });
 
@@ -369,6 +424,16 @@ function formatCanDetailLine(index: number, entry: MemberReceiptLine): string {
     }
 
     block += `   Net: ${entry.quantity.toFixed(2)} KG\n`;
+
+    const payment = formatEntryPaymentDetail(entry);
+    if (payment) {
+        block += `   Pay: ${payment}\n`;
+    }
+
+    if (entryHasQuality(entry)) {
+        block += `   Quality: ${formatEntryQualityDetail(entry)}\n`;
+    }
+
     return block;
 }
 
@@ -471,6 +536,34 @@ export function formatMemberKilosReceiptForMember(
 
     receipt += `${receiptLine("-")}\n`;
     receipt += `TOTAL NET WEIGHT: ${group.totalQuantity.toFixed(2)} KG\n`;
+
+    const pricingModel = resolveGroupPricingModel(group.entries);
+    if (group.totalLineGross > 0) {
+        receipt += `${receiptLine("-")}\n`;
+        receipt += "MILK PRICING\n";
+        if (pricingModel === "QBP") {
+            receipt += "Model: Quality-based (QBP)\n";
+            receipt += "Prices below use QBP from milk quality.\n";
+        } else if (pricingModel === "FLAT") {
+            receipt += "Model: Flat rate\n";
+        } else if (pricingModel === "MIXED") {
+            receipt += "Model: Mixed (see each can)\n";
+        }
+        receipt += `${formatTotalPayHeading(pricingModel)}: KES ${group.totalLineGross.toFixed(2)}\n`;
+    }
+
+    const hasAnyQuality = group.entries.some((line) => entryHasQuality(line));
+    if (hasAnyQuality) {
+        receipt += `${receiptLine("-")}\n`;
+        receipt += "MILK QUALITY (SUMMARY)\n";
+        group.entries.forEach((line, index) => {
+            if (!entryHasQuality(line)) {
+                return;
+            }
+            receipt += `${index + 1}. ${line.can_label}: ${formatEntryQualityDetail(line)}\n`;
+        });
+    }
+
     receipt += `${receiptLine("=")}\n`;
     receipt += "Thank you for your delivery!\n";
     receipt += `${receiptLine("=")}\n`;
@@ -478,6 +571,55 @@ export function formatMemberKilosReceiptForMember(
     receipt += "\n\n";
 
     return receipt;
+}
+
+/** Short farmer-facing summary for success UI after collection is saved. */
+export function buildFarmerCollectionSummary(
+    input: BuildMemberKilosReceiptsInput
+): string {
+    const groups = buildMemberReceiptGroups(input);
+    if (!groups.length) {
+        return "Your milk collection was recorded successfully.";
+    }
+
+    return groups
+        .map((group) => {
+            const lines: string[] = [
+                `${group.member_label}`,
+                `${group.totalQuantity.toFixed(2)} KG total`,
+            ];
+            if (group.totalLineGross > 0) {
+                const model = resolveGroupPricingModel(group.entries);
+                if (model === "QBP") {
+                    lines.push("Pricing: Quality-based (QBP)");
+                } else if (model === "FLAT") {
+                    lines.push("Pricing: Flat rate");
+                } else if (model === "MIXED") {
+                    lines.push("Pricing: Mixed (per can)");
+                }
+                lines.push(
+                    `Pay for this delivery: KES ${group.totalLineGross.toFixed(2)}`
+                );
+                group.entries.forEach((e, i) => {
+                    const linePay = formatEntryPaymentDetail(e);
+                    if (linePay) {
+                        lines.push(`  Can ${i + 1}: ${linePay}`);
+                    }
+                });
+            }
+            const qualityLines = group.entries
+                .filter((e) => entryHasQuality(e))
+                .map(
+                    (e, i) =>
+                        `Can ${i + 1}: ${formatEntryQualityDetail(e)}`
+                );
+            if (qualityLines.length) {
+                lines.push("Quality:");
+                lines.push(...qualityLines);
+            }
+            return lines.join("\n");
+        })
+        .join("\n\n");
 }
 
 export function buildMemberKilosReceipts(

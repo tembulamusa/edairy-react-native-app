@@ -1,5 +1,6 @@
 import { findRouteById as findRouteRecordById, getRouteDisplayName } from "./route";
 import { getTransporterDisplayName } from "./transporter";
+import type { MilkQualityReading } from "../types/qbp";
 
 export type MemberKilosRecordedEntry = {
     member_id?: number | null;
@@ -10,7 +11,10 @@ export type MemberKilosRecordedEntry = {
     tare_weight?: number;
     net?: number;
     quantity?: number;
-};
+    effective_rate_per_kg?: number;
+    line_gross_amount?: number;
+    qbp_pricing_mode?: string;
+} & MilkQualityReading;
 
 export type MemberKilosJournalEntry = {
     member_id: number;
@@ -18,9 +22,20 @@ export type MemberKilosJournalEntry = {
     route_id: number;
     milk_delivery_shift_id: number;
     can_id: number | null;
+    route_center_id?: number;
     journal_date: string;
     quantity: number;
     transporter_id: number;
+    fat_pct?: number;
+    snf_pct?: number;
+    temperature_c?: number;
+    clr?: number;
+    protein_pct?: number;
+    lactose_pct?: number;
+    added_water_pct?: number;
+    analyzer_reading_id?: number;
+    quality_source?: string;
+    qbp_pricing_mode?: string;
 };
 
 export type MemberKilosJournalBatch = {
@@ -35,6 +50,7 @@ export type MemberKilosJournalPayload = {
     milk_delivery_shift_id: number;
     transporter_id: number;
     route_id: number;
+    qbp_session_enabled?: boolean;
     batches: MemberKilosJournalBatch[];
 };
 
@@ -128,6 +144,7 @@ type BuildMemberKilosJournalPayloadInput = {
     memberId?: number | null;
     transporterId: number;
     routeId: number;
+    routeCenterId?: number | null;
     milkDeliveryShiftId: number;
     entries: MemberKilosRecordedEntry[];
     transporter?: any;
@@ -136,12 +153,14 @@ type BuildMemberKilosJournalPayloadInput = {
     batch_no?: string;
     journalDate?: Date;
     batchIndex?: number;
+    qbpSessionEnabled?: boolean;
 };
 
 export function buildMemberKilosJournalPayload({
     memberId,
     transporterId,
     routeId,
+    routeCenterId,
     milkDeliveryShiftId,
     entries,
     transporter,
@@ -150,20 +169,33 @@ export function buildMemberKilosJournalPayload({
     batch_no: batchNoOverride,
     journalDate = new Date(),
     batchIndex = 1,
+    qbpSessionEnabled,
 }: BuildMemberKilosJournalPayloadInput): MemberKilosJournalPayload {
     const journal_date = formatJournalDate(journalDate);
     const journal = journalOverride ?? buildJournalCode(transporter, journal_date);
     const batch_no = batchNoOverride ?? buildBatchNo(route, batchIndex);
 
+    const useQbp = qbpSessionEnabled === true;
     const apiEntries: MemberKilosJournalEntry[] = entries.map((entry) => ({
         member_id: Number(entry.member_id ?? memberId),
         batch_no,
         route_id: routeId,
+        route_center_id: routeCenterId ?? undefined,
         milk_delivery_shift_id: milkDeliveryShiftId,
         can_id: entry.can_id ?? null,
         journal_date,
         quantity: Number(entry.net ?? entry.quantity ?? 0),
         transporter_id: transporterId,
+        fat_pct: entry.fat_pct,
+        snf_pct: entry.snf_pct,
+        temperature_c: entry.temperature_c,
+        clr: entry.clr,
+        protein_pct: entry.protein_pct,
+        lactose_pct: entry.lactose_pct,
+        added_water_pct: entry.added_water_pct,
+        analyzer_reading_id: entry.analyzer_reading_id,
+        quality_source: entry.quality_source,
+        qbp_pricing_mode: useQbp ? "QBP" : "FLAT",
     }));
 
     return {
@@ -173,6 +205,7 @@ export function buildMemberKilosJournalPayload({
         milk_delivery_shift_id: milkDeliveryShiftId,
         transporter_id: transporterId,
         route_id: routeId,
+        qbp_session_enabled: qbpSessionEnabled,
         batches: [
             {
                 batch_no,

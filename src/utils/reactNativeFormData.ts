@@ -24,6 +24,7 @@ function resolveMimeType(asset: Asset): string {
 
 /**
  * React Native multipart file part — binary upload via uri, never base64.
+ * Includes size when known (helps Android multipart handling).
  * @see https://reactnative.dev/docs/network#uploading-a-base64-encoded-image
  */
 export function resolveReactNativeFormFile(asset: Asset, fallbackName: string) {
@@ -33,11 +34,30 @@ export function resolveReactNativeFormFile(asset: Asset, fallbackName: string) {
             ? uri.replace("file://", "")
             : uri;
 
-    return {
+    const file: {
+        uri: string;
+        type: string;
+        name: string;
+        fileSize?: number;
+        width?: number;
+        height?: number;
+    } = {
         uri: normalizedUri,
         type: resolveMimeType(asset),
         name: resolveFileName(asset, fallbackName),
     };
+
+    if (typeof asset.fileSize === "number" && asset.fileSize > 0) {
+        file.fileSize = Math.round(asset.fileSize);
+    }
+    if (typeof asset.width === "number" && asset.width > 0) {
+        file.width = Math.round(asset.width);
+    }
+    if (typeof asset.height === "number" && asset.height > 0) {
+        file.height = Math.round(asset.height);
+    }
+
+    return file;
 }
 
 export function appendReactNativeFormFile(
@@ -49,6 +69,18 @@ export function appendReactNativeFormFile(
         return;
     }
 
-    const file = resolveReactNativeFormFile(sanitizeImageAsset(asset), fieldName);
+    const clean = sanitizeImageAsset(asset);
+    const file = resolveReactNativeFormFile(clean, fieldName);
     formData.append(fieldName, file as any);
+
+    // Also send explicit metadata fields some backends/logs expect alongside the file.
+    if (file.fileSize) {
+        formData.append(`${fieldName}_size`, String(file.fileSize));
+    }
+    if (file.width) {
+        formData.append(`${fieldName}_width`, String(file.width));
+    }
+    if (file.height) {
+        formData.append(`${fieldName}_height`, String(file.height));
+    }
 }

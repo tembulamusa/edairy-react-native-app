@@ -43,7 +43,7 @@ interface BluetoothConnectionModalProps {
   isScanning: boolean;
   isConnecting: boolean;
   devices: UnifiedDevice[];
-  deviceType: 'scale' | 'printer';
+  deviceType: 'scale' | 'printer' | 'analyzer';
   connectedDevice: UnifiedDevice | null;
   disconnect?: (id?: string) => Promise<void> | void;
 }

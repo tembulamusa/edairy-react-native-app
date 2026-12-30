@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { View, Text, Image, StyleSheet, TouchableOpacity, Platform, PermissionsAndroid, Alert, ActivityIndicator } from "react-native";
 import { launchCamera, launchImageLibrary, Asset } from "react-native-image-picker";
-import { compressImageForID } from "../utils/imageCompression";
+import { prepareDocumentImage, validateImageSize } from "../utils/imageCompression";
 import { colors, radii } from "../../theme/designTokens";
 
 interface Props {
@@ -17,12 +17,15 @@ const IdFrontCapture: React.FC<Props> = ({ onPrevious, onNext, initialImage }) =
     const processImage = async (asset: Asset) => {
         setIsCompressing(true);
         try {
-            const compressedAsset = await compressImageForID(asset);
-            setImage(compressedAsset);
-        } catch (error) {
-            console.error('Image compression failed:', error);
-            Alert.alert('Compression Error', 'Failed to compress image. Using original image.');
-            setImage(asset);
+            const prepared = await prepareDocumentImage(asset);
+            if (!prepared.width || !prepared.height || !prepared.fileSize || !validateImageSize(prepared)) {
+                Alert.alert("Photo incomplete", "Could not prepare this photo. Please retake it.");
+                return;
+            }
+            setImage(prepared);
+        } catch (error: any) {
+            console.error("Image processing failed:", error);
+            Alert.alert("Photo processing failed", error?.message || "Please retake the photo.");
         } finally {
             setIsCompressing(false);
         }

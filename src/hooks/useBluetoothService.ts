@@ -19,7 +19,7 @@ import {
     subscribeBleStateChange,
 } from "../utils/sharedBleManager";
 
-type DeviceType = "scale" | "printer";
+type DeviceType = "scale" | "printer" | "analyzer";
 
 // Unified device type - supports both BLE and Classic
 type UnifiedDevice = {
@@ -767,9 +767,15 @@ export default function useBluetoothService({
                         return;
                     }
 
-                    const weightString = parseClassicScaleWeight(raw);
-                    if (weightString) {
-                        emitRef.current.setLastMessage(weightString);
+                    if (deviceType === "analyzer") {
+                        if (raw.length >= 4) {
+                            emitRef.current.setLastMessage(raw);
+                        }
+                    } else {
+                        const weightString = parseClassicScaleWeight(raw);
+                        if (weightString) {
+                            emitRef.current.setLastMessage(weightString);
+                        }
                     }
                 } catch (error) {
                     if ((error as any)?.message?.includes("not connected")) {
@@ -782,7 +788,7 @@ export default function useBluetoothService({
 
             classicReadIntervalRef.current = pollInterval;
         },
-        [parseClassicScaleWeight]
+        [deviceType, parseClassicScaleWeight]
     );
 
     useEffect(() => {
@@ -815,7 +821,9 @@ export default function useBluetoothService({
                 const pairMessage =
                     deviceType === "printer"
                         ? "Please pair your InnerPrinter in Bluetooth settings first."
-                        : "Please pair your scale manually in Bluetooth settings first.";
+                        : deviceType === "analyzer"
+                          ? "Please pair the Sumo Maestro Bluetooth serial adapter in Bluetooth settings first."
+                          : "Please pair your scale manually in Bluetooth settings first.";
                 Alert.alert("Device not paired", pairMessage);
                 setIsConnecting(false);
                 return null;

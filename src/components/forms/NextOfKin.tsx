@@ -152,11 +152,21 @@ const NextOfKin: React.FC<NextOfKinProps> = ({
             return;
         }
 
-        const validKins = kins.filter((kin) => kin.full_name.trim() && kin.relationship.trim());
-        if (validKins.length === 0) {
+        // Next of kin is optional (API does not require it). Only send fully filled rows.
+        const startedKins = kins.filter(
+            (kin) =>
+                kin.full_name.trim() ||
+                kin.relationship.trim() ||
+                kin.phone_number.trim() ||
+                kin.national_id_no.trim()
+        );
+        const validKins = startedKins.filter(
+            (kin) => kin.full_name.trim() && kin.relationship.trim()
+        );
+        if (startedKins.length > 0 && validKins.length !== startedKins.length) {
             showRegistrationErrorAlert(
-                "Missing Fields",
-                "Add at least one next of kin with full name and relationship."
+                "Incomplete next of kin",
+                "Each next of kin you add needs a full name and relationship. Clear incomplete rows or finish them."
             );
             return;
         }
@@ -169,7 +179,7 @@ const NextOfKin: React.FC<NextOfKinProps> = ({
             status: kin.status !== false,
         }));
 
-        if (!normalizedKins.some((kin) => kin.is_primary)) {
+        if (normalizedKins.length > 0 && !normalizedKins.some((kin) => kin.is_primary)) {
             normalizedKins[0] = { ...normalizedKins[0], is_primary: true };
         }
 
@@ -396,7 +406,7 @@ const NextOfKin: React.FC<NextOfKinProps> = ({
                             <SectionHeader
                                 icon="people-outline"
                                 title="Next of Kin(s)"
-                                subtitle="Provide next of kin information"
+                                subtitle="Optional — add next of kin if you have their details"
                             />
 
                             <View style={styles.kinList}>{kins.map(renderKinForm)}</View>

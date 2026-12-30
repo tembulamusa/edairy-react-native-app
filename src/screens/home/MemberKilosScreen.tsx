@@ -203,10 +203,23 @@ import {
 } from "../../utils/memberKilosJournalPayload";
 import {
     buildMemberKilosReceipts,
+    buildFarmerCollectionSummary,
     buildOfflineCollectionReceipts,
     getPendingReceiptsStorageKey,
     logMilkJournalPost,
 } from "../../utils/memberKilosJournalReceipts";
+import MilkQualityBlock from "../../components/screenSections/MilkQualityBlock";
+import {
+    fetchQbpContext,
+    logAnalyzerReading,
+    parseAnalyzerFrameLocal,
+    postQbpSession,
+} from "../../services/qbpCollectionService";
+import type { MilkQualityReading, QBPContext } from "../../types/qbp";
+import {
+    entryHasQuality,
+    formatEntryQualityDetail,
+} from "../../utils/memberKilosEntryDisplay";
 import { getDairyName, DEFAULT_DAIRY_NAME } from "../../utils/userPreferences";
 import DropDownPicker from "react-native-dropdown-picker";
 import { renderDropdownItem } from "../../assets/styles/all.tsx";
@@ -336,14 +349,70 @@ const MemberKilosScreen = () => {
     const [measuringCan, setMeasuringCan] = useState<any | null>(null);
     const [measuringCanOpen, setMeasuringCanOpen] = useState(false);
 
+    const [qbpContext, setQbpContext] = useState<QBPContext | null>(null);
+    const [qbpSessionOn, setQbpSessionOn] = useState(false);
+    const [currentQualityReading, setCurrentQualityReading] =
+        useState<MilkQualityReading | null>(null);
+    const [qualityReadingBusy, setQualityReadingBusy] = useState(false);
+    const [analyzerDeviceId, setAnalyzerDeviceId] = useState<number | null>(null);
+
     const [scaleModalVisible, setScaleModalVisible] = useState(false);
+    const [analyzerModalVisible, setAnalyzerModalVisible] = useState(false);
     const [printerModalVisible, setPrinterModalVisible] = useState(false);
     const [successModalVisible, setSuccessModalVisible] = useState(false);
+    const [successModalMessage, setSuccessModalMessage] = useState(
+        "Kilos sent successfully!"
+    );
     const [isPrinting, setIsPrinting] = useState(false);
 
     // --- Scale connection type state ---
     const [scaleConnectionType, setScaleConnectionType] = useState<string>("ble"); // Default to BLE
     const [scaleSettingsLoaded, setScaleSettingsLoaded] = useState<boolean>(false);
+
+    const qbpQualityActive =
+        qbpContext?.effective_policy === "MANDATORY" ||
+        (qbpContext?.effective_policy === "OPTIONAL" && qbpSessionOn);
+
+    useEffect(() => {
+        if (!routeValue) {
+            setQbpContext(null);
+            return;
+        }
+        let cancelled = false;
+        (async () => {
+            const ctx = await fetchQbpContext({
+                routeId: routeValue,
+                routeCenterId: centerValue,
+            });
+            if (cancelled) return;
+            setQbpContext(ctx);
+            if (ctx.effective_policy === "MANDATORY") {
+                setQbpSessionOn(true);
+            } else if (ctx.effective_policy === "DISABLED") {
+                setQbpSessionOn(false);
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [routeValue, centerValue]);
+
+    useEffect(() => {
+        if (!qbpQualityActive) {
+            setCurrentQualityReading(null);
+        }
+    }, [qbpQualityActive]);
+
+  const handleQbpSessionToggle = async (enabled: boolean) => {
+        setQbpSessionOn(enabled);
+        if (routeValue && shiftValue) {
+            await postQbpSession({
+                route_id: routeValue,
+                milk_delivery_shift_id: shiftValue,
+                qbp_session_enabled: enabled,
+            });
+        }
+    };
 
     // --- Continuous reconnection state ---
     const [isContinuousReconnecting, setIsContinuousReconnecting] = useState<boolean>(false);
@@ -422,6 +491,10 @@ const MemberKilosScreen = () => {
 
     // --- Scale hook ---
     const scaleHook = useBluetoothService({ deviceType: "scale" });
+    const analyzerHook = useBluetoothService({
+        deviceType: "analyzer",
+        autoConnectOnMount: false,
+    });
 
     // Log when connection type changes
     useEffect(() => {
@@ -442,6 +515,81 @@ const MemberKilosScreen = () => {
         isConnecting: isConnectingScale,
         disconnect: disconnectScale,
     } = scaleHook || {};
+
+    const {
+        devices: analyzerDevices,
+        connectToDevice: connectToAnalyzerDevice,
+        scanForDevices: scanForAnalyzerDevices,
+        connectedDevice: connectedAnalyzerDevice,
+        lastMessage: analyzerLastMessage,
+        isScanning: isScanningAnalyzer,
+        isConnecting: isConnectingAnalyzer,
+        disconnect: disconnectAnalyzer,
+    } = analyzerHook || {};
+
+    const readFromAnalyzer = useCallback(async () => {
+        setQualityReadingBusy(true);
+        try {
+            const fromAnalyzer =
+                typeof analyzerLastMessage === "string" ? analyzerLastMessage.trim() : "";
+            const devFallback = __DEV__
+                ? "FAT=3.72;SNF=8.61;TEMP=18.2;CLR=28.4;PROTEIN=3.45;LACTOSE=4.82;WATER=0"
+                : "";
+            const rawFrame = fromAnalyzer || devFallback;
+            if (!rawFrame) {
+                Alert.alert(
+                    "Analyzer",
+                    "No reading from the milk analyzer. Connect the Sumo Maestro adapter and run a sample, then try again."
+                );
+                return;
+            }
+            let parsed = parseAnalyzerFrameLocal(rawFrame);
+            const online = await checkConnectivity();
+            if (online && analyzerDeviceId) {
+                const logged = await logAnalyzerReading(analyzerDeviceId, rawFrame);
+                if (logged) parsed = logged;
+            }
+            if (
+                parsed?.fat_pct == null ||
+                parsed?.snf_pct == null ||
+                parsed?.temperature_c == null
+            ) {
+                Alert.alert(
+                    "Analyzer",
+                    "Could not read fat, SNF and temperature. Check the Sumo Maestro connection and try again."
+                );
+                return;
+            }
+            setCurrentQualityReading(parsed);
+        } finally {
+            setQualityReadingBusy(false);
+        }
+    }, [analyzerLastMessage, analyzerDeviceId]);
+
+  useEffect(() => {
+        let cancelled = false;
+        (async () => {
+            if (!(await checkConnectivity())) return;
+            try {
+                const [status, body] = await makeRequest({
+                    url: "mobile/bluetooth-devices?page=1&limit=20",
+                    method: "GET",
+                });
+                if (cancelled || status < 200 || status >= 300 || !body?.data) return;
+                const analyzer = (body.data as any[]).find(
+                    (d) =>
+                        String(d.device_type || "").toUpperCase() === "MILK_ANALYZER" &&
+                        d.is_active !== false
+                );
+                if (analyzer?.id) setAnalyzerDeviceId(Number(analyzer.id));
+            } catch {
+                /* optional */
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
 
     // --- Printer hook for printing operations (BLE only) ---
     // Connect to the built-in InnerPrinter as soon as the screen opens (also asks for Bluetooth
@@ -1284,6 +1432,19 @@ const MemberKilosScreen = () => {
                 return;
             }
 
+            if (
+                qbpQualityActive &&
+                (!currentQualityReading?.fat_pct ||
+                    !currentQualityReading?.snf_pct ||
+                    currentQualityReading?.temperature_c == null)
+            ) {
+                Alert.alert(
+                    "Quality required",
+                    "Read from the milk analyzer before taking this record."
+                );
+                return;
+            }
+
             const memberLabel = (() => {
                 if (!selectedMember && memberValue == null) {
                     return "N/A";
@@ -1312,9 +1473,15 @@ const MemberKilosScreen = () => {
                 scale_weight: scaleWeight,
                 tare_weight: tare, // Always from measuring can
                 net,
+                ...(qbpQualityActive && currentQualityReading
+                    ? { ...currentQualityReading }
+                    : {}),
             };
 
             setEntries(prev => [...prev, entry]);
+            if (qbpQualityActive) {
+                setCurrentQualityReading(null);
+            }
             setTotalCans(prev => prev + 1);
             setTotalQuantity(prev => (prev ?? 0) + net);
 
@@ -1962,6 +2129,22 @@ const MemberKilosScreen = () => {
             return;
         }
 
+        if (qbpQualityActive) {
+            const missingQuality = entries.some(
+                (e) =>
+                    e.fat_pct == null ||
+                    e.snf_pct == null ||
+                    e.temperature_c == null
+            );
+            if (missingQuality) {
+                Alert.alert(
+                    "Quality required",
+                    "Every entry must include analyzer quality (fat, SNF, temperature) when QBP is on."
+                );
+                return;
+            }
+        }
+
         setLoading(true);
         sendMemberKilosDebounced.current = setTimeout(() => {
             sendMemberKilosDebounced.current = null;
@@ -1977,12 +2160,14 @@ const MemberKilosScreen = () => {
             const payload = buildMemberKilosJournalPayload({
                 transporterId: transporterValue as number,
                 routeId: routeValue as number,
+                routeCenterId: capturedCenterValue,
                 milkDeliveryShiftId: shiftValue as number,
                 entries: capturedEntries,
                 transporter: selectedTransporterForSubmit,
                 route: selectedRouteForSubmit,
                 journal: resolvedJournal,
                 batch_no: resolvedBatch,
+                qbpSessionEnabled: qbpQualityActive,
             });
 
             console.log("[MemberKilos] Sending milk journal payload:", payload);
@@ -2031,7 +2216,7 @@ const MemberKilosScreen = () => {
                 enableCollectionGateCheck();
                 await refreshCollectionGate();
 
-                const receiptTexts = buildOfflineCollectionReceipts({
+                const receiptInput = {
                     response: null,
                     payload,
                     localEntries: capturedEntries,
@@ -2048,7 +2233,11 @@ const MemberKilosScreen = () => {
                     routeId: capturedRouteValue,
                     centerId: capturedCenterValue,
                     dairyName,
-                });
+                };
+                const receiptTexts = buildOfflineCollectionReceipts(receiptInput);
+                setSuccessModalMessage(
+                    `${buildFarmerCollectionSummary(receiptInput)}\n\n(Pay amount will be calculated when this collection syncs online.)`
+                );
 
                 if (receiptTexts.length > 0) {
                     await printMemberKilosReceipts(receiptTexts);
@@ -2079,7 +2268,7 @@ const MemberKilosScreen = () => {
                 return;
             }
 
-            const receiptTexts = buildMemberKilosReceipts({
+            const receiptInput = {
                 response,
                 payload,
                 localEntries: capturedEntries,
@@ -2089,7 +2278,9 @@ const MemberKilosScreen = () => {
                 routeId: capturedRouteValue,
                 centerId: capturedCenterValue,
                 dairyName,
-            });
+            };
+            const receiptTexts = buildMemberKilosReceipts(receiptInput);
+            setSuccessModalMessage(buildFarmerCollectionSummary(receiptInput));
 
             console.log(
                 `[MemberKilos] Prepared ${receiptTexts.length} member receipt(s) for printing`
@@ -2372,6 +2563,33 @@ const MemberKilosScreen = () => {
                             </View>
                         </View>
 
+                        {qbpContext?.qbp_session_allowed ? (
+                            <View
+                                style={{
+                                    flexDirection: "row",
+                                    alignItems: "center",
+                                    justifyContent: "space-between",
+                                    marginVertical: 8,
+                                    paddingHorizontal: 4,
+                                }}
+                            >
+                                <Text style={{ fontWeight: "600", color: "#334155" }}>
+                                    Quality pricing (QBP)
+                                </Text>
+                                <Switch
+                                    value={qbpSessionOn}
+                                    onValueChange={handleQbpSessionToggle}
+                                    trackColor={{ false: "#d1d5db", true: "#a7f3d0" }}
+                                    thumbColor={qbpSessionOn ? "#1E88E5" : "#f1f5f9"}
+                                />
+                            </View>
+                        ) : null}
+                        {qbpContext?.effective_policy === "MANDATORY" ? (
+                            <Text style={{ fontSize: 12, color: "#64748b", marginBottom: 6 }}>
+                                QBP is required for this route — analyzer quality is collected per member.
+                            </Text>
+                        ) : null}
+
                         <View style={styles.row}>
                             <View style={[styles.col, getDropdownColStyle(DROPDOWN_STACK.can.zIndex)]}>
                                 <DropDownPicker
@@ -2625,6 +2843,24 @@ const MemberKilosScreen = () => {
                             )}
                         </TouchableOpacity>
 
+                        <MilkQualityBlock
+                            visible={!!qbpQualityActive}
+                            reading={currentQualityReading}
+                            readingBusy={qualityReadingBusy}
+                            onRead={readFromAnalyzer}
+                        />
+                        {qbpQualityActive ? (
+                            <TouchableOpacity
+                                style={{ marginBottom: 8 }}
+                                onPress={() => setAnalyzerModalVisible(true)}
+                            >
+                                <Text style={{ color: colors.primary, fontWeight: "600", fontSize: 13 }}>
+                                    {connectedAnalyzerDevice
+                                        ? "Milk analyzer connected — tap to change"
+                                        : "Connect milk analyzer (Bluetooth serial)"}
+                                </Text>
+                            </TouchableOpacity>
+                        ) : null}
 
                         {/* BUTTONS */}
                         <View style={styles.buttonRow}>
@@ -2652,6 +2888,11 @@ const MemberKilosScreen = () => {
                                             {e.member_label ? `${e.member_label} - ` : ""}
                                             Can ({e.can_label}) - Gross: {e.scale_weight} - Tare: {e.tare_weight} - Net: {e.net}
                                         </Text>
+                                        {entryHasQuality(e) ? (
+                                            <Text style={styles.entrySubText}>
+                                                Quality: {formatEntryQualityDetail(e)}
+                                            </Text>
+                                        ) : null}
                                     </View>
                                     <TouchableOpacity
                                         onPress={() => removeEntry(idx)}
@@ -2765,6 +3006,23 @@ const MemberKilosScreen = () => {
                 isConnecting={isConnectingScale}
                 connectedDevice={connectedScaleDevice}
                 disconnect={disconnectScale}
+            />
+            <BluetoothConnectionModal
+                visible={analyzerModalVisible}
+                onClose={() => setAnalyzerModalVisible(false)}
+                type="device-list"
+                deviceType="analyzer"
+                title="Select milk analyzer"
+                devices={analyzerDevices}
+                connectToDevice={async (id: string) => {
+                    await connectToAnalyzerDevice(id);
+                    setAnalyzerModalVisible(false);
+                }}
+                scanForDevices={scanForAnalyzerDevices}
+                isScanning={isScanningAnalyzer}
+                isConnecting={isConnectingAnalyzer}
+                connectedDevice={connectedAnalyzerDevice}
+                disconnect={disconnectAnalyzer}
             />
             <BluetoothConnectionModal
                 visible={printerModalVisible}
@@ -2908,7 +3166,7 @@ const MemberKilosScreen = () => {
             <SuccessModal
                 visible={successModalVisible}
                 title="Success"
-                message="Kilos sent successfully!"
+                message={successModalMessage}
                 isLoading={isPrinting}
                 loadingMessage={isPrinting ? "Printing receipt..." : undefined}
                 onClose={() => setSuccessModalVisible(false)}
@@ -2959,5 +3217,10 @@ const styles = StyleSheet.create({
     entryText: {
         fontSize: 13,
         color: "#374151",
+    },
+    entrySubText: {
+        fontSize: 12,
+        color: "#0f766e",
+        marginTop: 4,
     },
 });
